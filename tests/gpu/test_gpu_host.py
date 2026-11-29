@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -127,6 +128,30 @@ def test_parse_mpstat_tolerates_cut_off_output():
     two_entries = MPSTAT.replace('"statistics": [', '"statistics": [' + json.dumps(json.loads(MPSTAT)["sysstat"]["hosts"][0]["statistics"][0]) + ", ", 1)
     samples = parse_mpstat_json(two_entries[:-20])
     assert [s.cpu for s in samples] == ["all", "0"]
+
+
+# sysstat 12.x (e.g. 12.5.2 on Ubuntu 22.04): -h prints local clock time, not epoch seconds.
+PIDSTAT_CLOCK = """\
+Linux 6.12.115 (gpu01) \t11/16/26 \t_x86_64_\t(6 CPU)
+
+# Time        UID       PID    %usr %system  %guest   %wait    %CPU   CPU  Command
+23:59:59     1000      4242   95.00    3.00    0.00    0.00   98.00     3  python3 -m vllm.entrypoints.openai.api_server --model m
+00:00:00     1000      4242   90.00    3.00    0.00    0.00   93.00     2  python3 -m vllm.entrypoints.openai.api_server --model m
+"""
+PIDSTAT_12H = PIDSTAT_CLOCK.replace("23:59:59  ", "11:59:59 PM").replace("00:00:00  ", "12:00:00 AM")
+
+
+@pytest.mark.parametrize("text", [PIDSTAT_CLOCK, PIDSTAT_12H])
+def test_parse_pidstat_clock_time_rolls_past_midnight(text):
+    start = datetime(2026, 11, 16, 23, 59, 58).astimezone()  # local, like pidstat's output
+    samples = parse_pidstat(text, top_n=1, started_at=start)
+    assert [s.cpu_pct for s in samples] == [98.0, 93.0]
+    assert samples[0].taken_at == datetime(2026, 11, 16, 23, 59, 59).astimezone().astimezone(timezone.utc)
+    assert samples[1].taken_at - samples[0].taken_at == timedelta(seconds=1)
+
+
+def test_parse_pidstat_clock_time_without_start_is_skipped():
+    assert parse_pidstat(PIDSTAT_CLOCK) == []
 
 
 def test_parse_pidstat_keeps_gpu_processes_and_redacts():

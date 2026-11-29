@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import numpy as np
 import pytest
 
 from migration_eval.gpu.assessment import (
@@ -25,11 +26,12 @@ def gpu(index: int) -> GpuInfo:
     return GpuInfo(index=index, uuid=f"GPU-{index}", name="NVIDIA H100", pci_bus_id=f"0:{index}", memory_total_mib=81559, power_limit_w=700)
 
 
-def sample(index: int, i: int, util: float, mem: float = 40000, power: float = 400, throttle: int = 0) -> Sample:
+def sample(index: int, i: int, util: float, mem: float = 40000, power: float = 400, throttle: int = 0,
+           clock: float = 1980, power_limit: float = 700) -> Sample:
     return Sample(
         taken_at=T0 + timedelta(seconds=5 * i), index=index, utilization_gpu_pct=util,
-        memory_used_mib=mem, memory_total_mib=81559, power_draw_w=power, power_limit_w=700,
-        temperature_c=70, sm_clock_mhz=1980, throttle_reasons=throttle,
+        memory_used_mib=mem, memory_total_mib=81559, power_draw_w=power, power_limit_w=power_limit,
+        temperature_c=70, sm_clock_mhz=clock, throttle_reasons=throttle,
     )
 
 
@@ -93,3 +95,75 @@ def test_assess_finds_imbalance_power_and_cross_socket():
 def test_single_gpu_has_no_imbalance():
     result = assess(profile([sample(0, i, 50) for i in range(5)]))
     assert result.imbalance is None
+
+
+def test_persistence_off_is_an_info_finding():
+    snapshot = SNAPSHOT.model_copy(update={"gpus": [gpu(0).model_copy(update={"persistence_mode": False}),
+                                                    gpu(1).model_copy(update={"persistence_mode": True})]})
+    p = profile([sample(0, i, 50) for i in range(5)] + [sample(1, i, 50) for i in range(5)])
+    p.snapshot = snapshot
+    (finding,) = [f for f in assess(p).findings if f.kind == "persistence_off"]
+    assert finding.severity == "info" and finding.gpus == [0]
+    assert "nvidia-smi -pm 1" in finding.suggestion
+
+
+def test_persistence_on_or_unknown_gives_no_finding():
+    result = assess(profile([sample(0, i, 50) for i in range(5)]))  # SNAPSHOT GPUs: persistence_mode None
+    assert "persistence_off" not in {f.kind for f in result.findings}
+
+
+def one_gpu_profile(rows: list[Sample], max_power_limit: float | None = 700) -> GpuProfile:
+    p = profile(rows)
+    p.snapshot = SNAPSHOT.model_copy(update={"gpus": [gpu(0).model_copy(update={"max_power_limit_w": max_power_limit})],
+                                             "topology": None})
+    return p
+
+
+def findings_of(p: GpuProfile, kind: str):
+    return [f for f in assess(p).findings if f.kind == kind]
+
+
+def test_power_limit_at_max_says_it_cannot_go_higher():
+    rows = [sample(0, i, 95, power=695, throttle=0x4) for i in range(10)]
+    (finding,) = findings_of(one_gpu_profile(rows, max_power_limit=700), "power_limit")
+    assert "maximum power limit" in finding.suggestion and "-pl" not in finding.suggestion
+
+
+def test_power_limit_below_max_suggests_raising_it():
+    rows = [sample(0, i, 95, power=495, throttle=0x4, power_limit=500) for i in range(10)]
+    (finding,) = findings_of(one_gpu_profile(rows, max_power_limit=700), "power_limit")
+    assert "nvidia-smi -i 0 -pl 700" in finding.suggestion
+
+
+def test_power_limit_with_unknown_max_points_to_checking_it():
+    rows = [sample(0, i, 95, power=695, throttle=0x4) for i in range(10)]
+    (finding,) = findings_of(one_gpu_profile(rows, max_power_limit=None), "power_limit")
+    assert "Max Power Limit" in finding.suggestion
+
+
+SWINGING = [1500, 1650, 1800, 1950, 1900, 1550, 1850, 1700, 1950, 1600, 1800, 1900]
+
+
+def test_power_capped_clock_swings_suggest_a_lock_value():
+    rows = [sample(0, i, 95, power=695, throttle=0x4, clock=c) for i, c in enumerate(SWINGING)]
+    (finding,) = findings_of(one_gpu_profile(rows), "clock_instability")
+    assert finding.severity == "info" and "power-capped" in finding.message
+    lock = int(np.percentile(SWINGING, 25) // 15 * 15)
+    assert f"-lgc {lock},{lock}" in finding.suggestion and "-rgc" in finding.suggestion
+
+
+def test_thermal_clock_swings_suggest_cooling_not_locking():
+    rows = [sample(0, i, 95, throttle=0x20, clock=c) for i, c in enumerate(SWINGING)]
+    (finding,) = findings_of(one_gpu_profile(rows), "clock_instability")
+    assert "cooling" in finding.suggestion and "-lgc" not in finding.suggestion
+
+
+def test_steady_clocks_and_idle_dips_are_not_instability():
+    steady = [sample(0, i, 95, clock=1980 + (i % 2) * 15) for i in range(12)]
+    idle_dips = [sample(0, 20 + i, 0, clock=300) for i in range(12)]  # idle samples drop clocks on purpose
+    assert findings_of(one_gpu_profile(steady + idle_dips), "clock_instability") == []
+
+
+def test_too_few_loaded_samples_are_not_judged():
+    rows = [sample(0, i, 95, clock=c) for i, c in enumerate(SWINGING[:5])]
+    assert findings_of(one_gpu_profile(rows), "clock_instability") == []
