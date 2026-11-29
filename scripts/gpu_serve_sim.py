@@ -60,6 +60,16 @@ SCALED_SPEC = {
 OUTPUT_SCALE = 4  # 8x longer contexts with 8x longer outputs would mostly measure decode
 BLOCK = 16  # cached prefixes are whole KV blocks (vLLM's default block size)
 
+# The simulator's CLASS_SPEC at full size, for --unscaled: nothing is shrunk to fit the server's
+# window, so long agent and doc requests exceed it and vLLM rejects them (HTTP 400). That is the
+# point: it shows what a context limit and a KV cache budget cost on real traffic.
+CLASS_SPEC = {
+    "chat": (2000, 0.6, 16000, 300, 0.3),
+    "agent": (40000, 0.4, 64000, 150, 0.8),
+    "doc": (150000, 0.5, 400000, 500, 0.1),
+}
+UNSCALED_MIN_CTX = 128
+
 
 @dataclass
 class Request:
@@ -74,29 +84,51 @@ class Request:
     t_done: float | None = None
     generated: int = 0
     error: str | None = None
+    # ok | rejected (HTTP 400, e.g. longer than --max-model-len) | error | unfinished (cut off at
+    # the end of the run). None while in flight or never sent.
+    status: str | None = None
+    t_last: float | None = None  # last token chunk, to measure gaps between chunks
+    max_gap: float = 0.0  # longest wait between two token chunks (s): decode stalls behind prefill
 
 
 # --- workload --------------------------------------------------------------------------------
 
 
-def make_workload(n: int, seed: int, rate: float, mix: tuple[float, ...], max_len: int) -> list[Request]:
-    """Draw n requests: gaps, classes, then per request ctx / cached / out, in that order."""
+def make_workload(
+    n: int, seed: int, rate: float, mix: tuple[float, ...], max_len: int, unscaled: bool = False
+) -> list[Request]:
+    """Draw n requests: gaps, classes, then per request ctx / cached / out, in that order.
+
+    Scaled (default): SCALED_SPEC stretched to max_len, every request fits the window.
+    Unscaled: CLASS_SPEC as is and max_len is ignored, so requests can exceed the window.
+    """
+    spec = CLASS_SPEC if unscaled else SCALED_SPEC
+    scale = 1.0 if unscaled else max_len / BASE_WINDOW
+    out_scale = 1 if unscaled else OUTPUT_SCALE
+    min_ctx = UNSCALED_MIN_CTX if unscaled else BLOCK
+
     rng = np.random.default_rng(seed)
-    scale = max_len / BASE_WINDOW
     t_arrive = np.cumsum(rng.exponential(1 / rate, size=n))
-    classes = rng.choice(list(SCALED_SPEC), size=n, p=list(mix))
+    classes = rng.choice(list(spec), size=n, p=list(mix))
 
     requests = []
     for i in range(n):
         cls = str(classes[i])
-        median, sigma, cap, mean_out, ratio = SCALED_SPEC[cls]
-        ctx = int(min(cap * scale, max(BLOCK, rng.lognormal(math.log(median * scale), sigma))))
+        median, sigma, cap, mean_out, ratio = spec[cls]
+        ctx = int(min(cap * scale, max(min_ctx, rng.lognormal(math.log(median * scale), sigma))))
         cached = int(ctx * ratio * rng.uniform(0.5, 1.0)) // BLOCK * BLOCK
-        out = int(max(1, rng.poisson(mean_out * OUTPUT_SCALE)))
-        ctx = min(ctx, max_len - out)  # prompt + output must fit the context window
+        out = int(max(1, rng.poisson(mean_out * out_scale)))
+        if not unscaled:
+            ctx = min(ctx, max_len - out)  # prompt + output must fit the context window
         cached = min(cached, (ctx - 1) // BLOCK * BLOCK)  # always prefill at least one token
         requests.append(Request(i, cls, float(t_arrive[i]), ctx, cached, out))
     return requests
+
+
+def make_window_workload(seed: int, rate: float, mix: tuple[float, ...], window_s: float) -> list[Request]:
+    """Unscaled requests arriving in the first window_s seconds (a fixed-length run at any rate)."""
+    n = int(math.ceil(rate * window_s * 1.5)) + 20  # comfortably more than will arrive
+    return [r for r in make_workload(n, seed, rate, mix, 0, unscaled=True) if r.t_arrive <= window_s]
 
 
 # --- server ----------------------------------------------------------------------------------
@@ -114,9 +146,12 @@ def find_vllm(explicit: str | None) -> str:
     sys.exit("Can't find the vllm binary. Run this with the vLLM env's Python (conda activate vllm) or pass --vllm-bin.")
 
 
-def launch_vllm(vllm_bin: str, model: str, flags: list[str], log_path: Path) -> subprocess.Popen:
-    """Start `vllm serve model *flags` in its own process group, logging to log_path."""
-    cmd = [vllm_bin, "serve", model, *flags]
+def launch_vllm(vllm_bin: str, model: str, flags: list[str], log_path: Path, prefix: list[str] = ()) -> subprocess.Popen:
+    """Start `vllm serve model *flags` in its own process group, logging to log_path.
+
+    prefix wraps the command, e.g. ["nsys", "profile", ...] to run the server under a profiler.
+    """
+    cmd = [*prefix, vllm_bin, "serve", model, *flags]
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log = open(log_path, "w")
     print(f"Starting: {' '.join(cmd[1:])}")
@@ -206,10 +241,13 @@ async def run_request(session, url: str, model: str, req: Request, prompt: list[
         "stream": True,
         "return_token_ids": True,  # exact per-chunk counts; text can be empty mid-UTF-8
     }
+    # vLLM uses X-Request-Id as the request id, so server traces can be joined to these timings.
+    headers = {"X-Request-Id": f"req-{req.id}"}
     try:
-        async with session.post(f"{url}/v1/completions", json=body) as r:
+        async with session.post(f"{url}/v1/completions", json=body, headers=headers) as r:
             if r.status != 200:
                 req.error = f"HTTP {r.status}: {(await r.text())[:200]}"
+                req.status = "rejected" if r.status == 400 else "error"
                 return
             async for raw in r.content:
                 line = raw.decode().strip()
@@ -221,19 +259,37 @@ async def run_request(session, url: str, model: str, req: Request, prompt: list[
                 choices = json.loads(data).get("choices") or [{}]
                 n_tokens = len(choices[0].get("token_ids") or [])
                 if n_tokens:
+                    now = time.perf_counter() - start
                     if req.t_first is None:
-                        req.t_first = time.perf_counter() - start
+                        req.t_first = now
+                    else:
+                        req.max_gap = max(req.max_gap, now - req.t_last)
+                    req.t_last = now
                     req.generated += n_tokens
+    except asyncio.CancelledError:
+        req.status = "unfinished"  # cut off at the end of the run; closing the stream aborts it in vLLM
+        raise
     except Exception as exc:  # noqa: BLE001 - report and keep the run going
         req.error = f"{type(exc).__name__}: {exc}"
+        req.status = "error"
         return
     req.t_done = time.perf_counter() - start
+    req.status = "ok"
 
 
-async def serve(session, url: str, model: str, requests: list[Request], vocab: int, seed: int) -> float:
-    """Replay `requests` in real time. Returns wall time in seconds."""
+async def serve(
+    session, url: str, model: str, requests: list[Request], vocab: int, seed: int,
+    drain_timeout: float | None = None,
+) -> float:
+    """Replay `requests` in real time. Returns wall time in seconds.
+
+    drain_timeout: once every request is sent, wait at most this long for the rest, then cancel
+    what is still running and mark it unfinished. None waits for everything (fine below capacity,
+    endless above it).
+    """
     rng = np.random.default_rng(seed + 1)
-    prefix_len = {cls: max([r.cached for r in requests if r.cls == cls], default=0) for cls in SCALED_SPEC}
+    classes = dict.fromkeys(r.cls for r in requests)
+    prefix_len = {cls: max(r.cached for r in requests if r.cls == cls) for cls in classes}
     prefix = {cls: rng.integers(vocab, size=length).tolist() for cls, length in prefix_len.items()}
 
     start = time.perf_counter()
@@ -245,11 +301,12 @@ async def serve(session, url: str, model: str, requests: list[Request], vocab: i
             await asyncio.sleep(5)
             t = time.perf_counter() - start
             arrived = sum(r.t_arrive <= t for r in requests)
-            done = sum(r.t_done is not None or r.error is not None for r in requests)
+            done = sum(r.status is not None for r in requests)
+            rejected = sum(r.status == "rejected" for r in requests)
             tokens = sum(r.generated for r in requests)
             print(
                 f"  t={t:6.1f}s  arrived {arrived:4d}  in flight {arrived - done:3d}  done {done:4d}  "
-                f"{(tokens - last_tokens) / (t - last_t):7.0f} out tok/s"
+                f"rejected {rejected:4d}  {(tokens - last_tokens) / (t - last_t):7.0f} out tok/s"
             )
             last_t, last_tokens = t, tokens
 
@@ -260,7 +317,15 @@ async def serve(session, url: str, model: str, requests: list[Request], vocab: i
             await asyncio.sleep(delay)
         prompt = prefix[req.cls][: req.cached] + rng.integers(vocab, size=req.ctx - req.cached).tolist()
         tasks.append(asyncio.create_task(run_request(session, url, model, req, prompt, start)))
-    await asyncio.gather(*tasks)
+    if drain_timeout is None or not tasks:
+        await asyncio.gather(*tasks)
+    else:
+        _, pending = await asyncio.wait(tasks, timeout=drain_timeout)
+        if pending:
+            print(f"  drain timeout ({drain_timeout:g}s): cancelling {len(pending)} unfinished requests")
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
     reporter.cancel()
     return time.perf_counter() - start
 
@@ -273,11 +338,13 @@ def _pct(values: list[float], q: float) -> float:
 
 
 def report(requests: list[Request], wall: float, cache: tuple[float, float] | None) -> None:
-    done = [r for r in requests if r.error is None and r.t_done is not None]
-    failed = [r for r in requests if r.error is not None]
+    done = [r for r in requests if r.status == "ok"]
+    failed = [r for r in requests if r.status == "error"]
+    rejected = [r for r in requests if r.status == "rejected"]
+    unfinished = [r for r in requests if r.status == "unfinished"]
     print()
     print(f"{'class':6} {'n':>5} {'TTFT p50':>9} {'TTFT p95':>9} {'TPOT p50':>9} {'TPOT p95':>9} {'E2E p95':>9}")
-    for cls in [*SCALED_SPEC, "all"]:
+    for cls in [*dict.fromkeys(r.cls for r in requests), "all"]:
         rows = [r for r in done if cls in ("all", r.cls)]
         if not rows:
             continue
@@ -294,6 +361,10 @@ def report(requests: list[Request], wall: float, cache: tuple[float, float] | No
     shared = sum(r.cached for r in done)
     print()
     print(f"Wall time:          {wall:.1f}s for {len(done)} requests ({len(done) / wall:.2f} req/s)")
+    if rejected:
+        print(f"Rejected:           {len(rejected)} (longer than the server's window; first: {rejected[0].error[:120]})")
+    if unfinished:
+        print(f"Unfinished:         {len(unfinished)} (still running at the drain timeout)")
     if failed:
         print(f"Failed:             {len(failed)} (first: {failed[0].error})")
     print(f"Output tokens:      {out_tokens:,} ({out_tokens / wall:,.0f} tok/s)")
@@ -312,6 +383,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--rate", type=float, default=1.0, help="Mean arrivals per second (one RTX A6000 keeps up with ~1.4).")
     parser.add_argument("--mix", type=float, nargs=3, default=(0.7, 0.2, 0.1), metavar=("CHAT", "AGENT", "DOC"))
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--unscaled", action="store_true",
+                        help="Use the simulator's full-size CLASS_SPEC (contexts up to 400k): requests longer than the window are sent anyway and rejected.")
+    parser.add_argument("--drain-timeout", type=float,
+                        help="After the last request is sent, wait at most this many seconds, then cancel the rest (use when past capacity).")
     server = parser.add_argument_group("server")
     server.add_argument("--url", help="Use a vLLM server already running here instead of starting one.")
     server.add_argument("--port", type=int, default=8000)
@@ -349,8 +424,11 @@ async def amain(args: argparse.Namespace, proc: subprocess.Popen | None, log_pat
             vocab = 32000
             print(f"Couldn't load the tokenizer for {model}; drawing prompt tokens from the first {vocab} ids.")
 
-        requests = make_workload(args.n, args.seed, args.rate, tuple(args.mix), max_len)
+        requests = make_workload(args.n, args.seed, args.rate, tuple(args.mix), max_len, unscaled=args.unscaled)
         counts = {cls: sum(r.cls == cls for r in requests) for cls in SCALED_SPEC}
+        if args.unscaled:
+            too_long = sum(r.ctx + r.out > max_len for r in requests)
+            print(f"Unscaled workload: {too_long} of {len(requests)} requests are longer than the {max_len}-token window.")
         print(f"Server: {url}, model {model}, context {max_len}")
         print(
             f"Workload: {args.n} requests over ~{requests[-1].t_arrive:.0f}s at {args.rate:g} req/s, "
@@ -359,7 +437,7 @@ async def amain(args: argparse.Namespace, proc: subprocess.Popen | None, log_pat
         print("Serving. Run `migration-eval gpu capture` in another terminal now. Ctrl-C stops.")
 
         before = await prefix_cache_counters(session, url)
-        wall = await serve(session, url, model, requests, vocab, args.seed)
+        wall = await serve(session, url, model, requests, vocab, args.seed, args.drain_timeout)
         after = await prefix_cache_counters(session, url)
         cache = (after[0] - before[0], after[1] - before[1]) if before and after else None
     report(requests, wall, cache)
