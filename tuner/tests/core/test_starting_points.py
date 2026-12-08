@@ -1,4 +1,4 @@
-"""MME (MOD-136): starting points fitted into the search space, and repeated baselines."""
+"""MME (MOD-136): starting points fitted into the search space, repeated baselines, and resume."""
 
 from __future__ import annotations
 
@@ -207,3 +207,32 @@ def test_baseline_repeats_submit_one_trial_per_repeat():
         "baseline_concurrency_4_repeat_1",
     ]
     assert len(study.tell_calls) == 2
+
+
+def test_resume_skips_completed_baseline_runs():
+    """MME: a resumed study keeps its baselines (and the quality reference they hold)."""
+    from types import SimpleNamespace
+
+    import optuna
+
+    from auto_tune_vllm.core.study_controller import StudyController
+    from tests.core.test_study_controller_baseline_behavior import (
+        _make_config,
+        _StubBackend,
+        _StubStudy,
+    )
+
+    backend, study = _StubBackend(), _StubStudy()
+    study.existing_trials = [
+        SimpleNamespace(
+            state=optuna.trial.TrialState.COMPLETE,
+            user_attrs={"is_baseline": True, "baseline_concurrency": 4, "baseline_repeat": 0},
+        )
+    ]
+    config = _make_config(concurrency_levels=[4])
+    config.baseline.repeats = 2
+    StudyController(backend=backend, study=study, config=config)._run_baseline_trials()
+
+    assert [c.trial_id for c in backend.submitted_trial_configs] == [
+        "baseline_concurrency_4_repeat_1",
+    ]

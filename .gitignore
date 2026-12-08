@@ -10,3 +10,6 @@ __pycache__/
 claude_records*.jsonl
 migration_eval_records.jsonl
 bench_results/
+# tuner run output: study databases, per-trial logs and reports (they hold benchmark answers)
+optuna_studies/
+auto-tune-vllm-logs/

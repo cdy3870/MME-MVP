@@ -6,16 +6,22 @@ This module provides functionality to:
 2. Extract argument names, types, defaults, and descriptions
 3. Organize arguments by their configuration groups
 4. Generate structured data for use in configuration schemas
+
+Modified by MME (MOD-136), see UPSTREAM.md: vLLM's version and help come from
+AUTO_TUNE_VLLM_PYTHON when set; help is read from `vllm.entrypoints.cli.main serve --help=all`.
 """
 
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
 from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
+
+from .. import executables
 
 
 class ArgumentType(Enum):
@@ -75,23 +81,29 @@ class VLLMCLIParser:
                 return candidate
         raise ValueError(f"Could not parse vLLM version from output: {raw!r}")
 
+    def _python_bin(self) -> str:
+        # MME: with AUTO_TUNE_VLLM_PYTHON set, vLLM lives in that Python, not the tuner's.
+        if self.venv_path:
+            return f"{self.venv_path}/bin/python"
+        return os.environ.get(executables.VLLM_PYTHON_ENV) or sys.executable
+
     def get_vllm_version(self) -> str:
         """Get the vLLM version."""
         if self._vllm_version is not None:
             return self._vllm_version
 
-        python_bin = (
-            f"{self.venv_path}/bin/python" if self.venv_path else sys.executable
-        )
+        python_bin = self._python_bin()
         errors: list[str] = []
 
-        try:
-            from importlib.metadata import version
+        # MME: the tuner's own metadata only describes vLLM when vLLM runs in this Python.
+        if python_bin == sys.executable:
+            try:
+                from importlib.metadata import version
 
-            self._vllm_version = version("vllm")
-            return self._vllm_version
-        except Exception as err:
-            errors.append(f"importlib.metadata.version('vllm'): {err}")
+                self._vllm_version = version("vllm")
+                return self._vllm_version
+            except Exception as err:
+                errors.append(f"importlib.metadata.version('vllm'): {err}")
 
         for command in (
             [python_bin, "-c", "import vllm; print(vllm.__version__)"],
@@ -119,12 +131,12 @@ class VLLMCLIParser:
 
     def get_help_output(self) -> str:
         """Execute 'vllm serve --help' and return the output."""
-        python_bin = (
-            f"{self.venv_path}/bin/python" if self.venv_path else sys.executable
-        )
+        python_bin = self._python_bin()
         try:
             result = subprocess.run(
-                [python_bin, "-m", "vllm", "serve", "--help"],
+                # MME: `python -m vllm` isn't runnable, and recent vLLM groups its
+                # flags unless asked for all of them.
+                [python_bin, "-m", "vllm.entrypoints.cli.main", "serve", "--help=all"],
                 capture_output=True,
                 text=True,
                 check=True,

@@ -2,7 +2,8 @@
 
 Modified by MME (MOD-136), see UPSTREAM.md: trials are reported through `_report_result`,
 which sets result constraints and reports failures as infeasible COMPLETE trials (with the
-reason) instead of FAIL, so the sampler learns to avoid them.
+reason) instead of FAIL, so the sampler learns to avoid them. On resume, baseline runs and
+starting points already in the study are not run again.
 """
 
 from __future__ import annotations
@@ -552,6 +553,13 @@ class StudyController:
             # MME: then the fixed starting points (e.g. GPU-15's settings), which the
             # sampler hands out before proposing its own.
             starting_points = getattr(self.config, "starting_points", None) or []
+            # MME: on resume, don't queue a starting point the study already has.
+            existing = {
+                t.user_attrs.get("starting_point")
+                for t in self.study.get_trials(deepcopy=False)
+                if t.user_attrs.get("starting_point")
+            }
+            starting_points = [p for p in starting_points if p.name not in existing]
             if starting_points:
                 enqueue_starting_points(self.study, starting_points, self.config.parameters)
 
@@ -1433,6 +1441,16 @@ class StudyController:
             for concurrency in self.config.baseline.concurrency_levels
             for repeat in range(repeats)
         ]
+        # MME: on resume, skip baseline runs the study already completed (they also
+        # hold the quality reference, which a rerun must not replace).
+        done = {
+            (t.user_attrs.get("baseline_concurrency"), t.user_attrs.get("baseline_repeat"))
+            for t in self.study.get_trials(deepcopy=False)
+            if t.state == optuna.trial.TrialState.COMPLETE and t.user_attrs.get("is_baseline")
+        }
+        if done:
+            runs = [run for run in runs if run not in done]
+            logger.info(f"Baseline runs already in the study: {len(done)}; to run: {len(runs)}")
         for concurrency, repeat in runs:
             logger.info(
                 f"Running baseline trial with concurrency={concurrency}"

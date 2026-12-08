@@ -3,7 +3,7 @@
 Modified by MME (MOD-136), see UPSTREAM.md: objective extraction keeps vllm_* metric ids
 as they are; vLLM and GuideLLM come from AUTO_TUNE_VLLM_PYTHON / AUTO_TUNE_GUIDELLM
 (executables.py); with metrics_scraping.gpu_capture, `migration-eval gpu capture` runs during
-each benchmark (execution/gpu_capture.py).
+each benchmark (execution/gpu_capture.py); the environment check doesn't import vLLM or GuideLLM.
 """
 
 from __future__ import annotations
@@ -103,9 +103,9 @@ class BaseTrialController(TrialController):
         if self._environment_validated:
             return
 
+        # MME: vLLM and GuideLLM may live in another environment (AUTO_TUNE_VLLM_PYTHON,
+        # AUTO_TUNE_GUIDELLM), so they're checked as commands below, not imported here.
         required_packages = {
-            "vllm": "vLLM serving framework",
-            "guidellm": "GuideLLM benchmarking tool",
             "optuna": "Optuna optimization framework",
         }
         # Ray only required when running as Ray worker (ray is installed and used)

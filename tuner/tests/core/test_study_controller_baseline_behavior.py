@@ -1,6 +1,6 @@
 """Generic baseline behavior tests for StudyController.
 
-Modified by MME (MOD-136), see UPSTREAM.md: stubs completed for result constraints.
+Modified by MME (MOD-136), see UPSTREAM.md: stubs completed for result constraints and resume (`get_trials`).
 """
 
 from __future__ import annotations
@@ -29,6 +29,10 @@ class _StubStudy:
         self.enqueued_parameters: list[dict[str, object]] = []
         self.tell_calls: list[dict[str, object]] = []
         self._trial = _StubTrial(number=0)
+        self.existing_trials: list[object] = []
+
+    def get_trials(self, deepcopy: bool = True) -> list[object]:
+        return list(self.existing_trials)
 
     def enqueue_trial(self, params: dict[str, object]) -> None:
         self.enqueued_parameters.append(params)

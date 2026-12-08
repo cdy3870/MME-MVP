@@ -57,4 +57,9 @@ and this list records what changed.
 | `auto_tune_vllm/cli/main.py` | Also writes `report.html`. |
 | `pyproject.toml` | `report` extra (`plotly`). |
 | `tests/core/test_html_report.py` | New (includes a JavaScript syntax check when `node` is available). |
-
+| `pyproject.toml` | `pandas` declared; it was only installed along with vLLM/GuideLLM, which are now optional. |
+| `auto_tune_vllm/execution/trial_controller.py` | Environment check no longer imports vLLM and GuideLLM in the tuner's Python; they're checked as the `AUTO_TUNE_*` commands. |
+| `auto_tune_vllm/utils/vllm_cli_parser.py` | vLLM's version and `serve --help` come from `AUTO_TUNE_VLLM_PYTHON` when set. Fix: `python -m vllm` isn't runnable; help now comes from `vllm.entrypoints.cli.main serve --help=all`. |
+| `auto_tune_vllm/benchmarks/providers.py` | Fix: `hf://` datasets loaded with `split=train`; without a split GuideLLM 0.7 got a `DatasetDict` and failed every benchmark. |
+| `auto_tune_vllm/core/study_controller.py` | On resume, baseline runs and starting points already in the study are skipped (they also hold the quality reference). |
+| `tests/core/test_starting_points.py`, `tests/core/test_study_controller_baseline_behavior.py` | Resume test; `get_trials` on the study stub. |

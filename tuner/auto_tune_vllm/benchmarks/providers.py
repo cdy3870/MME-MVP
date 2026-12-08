@@ -2,7 +2,7 @@
 
 Modified by MME (MOD-136), see UPSTREAM.md: with benchmark.quality_check, GuideLLM keeps
 every request's answer and sends temperature 0; max_tokens caps answers; results carry the
-path of the results file.
+path of the results file; `hf://` datasets are loaded with split=train.
 """
 
 from __future__ import annotations
@@ -445,8 +445,15 @@ class GuideLLMBenchmark(BenchmarkProvider):
                 ]
             )
         elif config.dataset.startswith("hf://"):
+            # MME: without a split, load_dataset() returns a DatasetDict and GuideLLM
+            # 0.7's column mappers fail on it ('DatasetDict' has no attribute 'info').
             dataset_name = config.dataset[5:]
-            cmd.extend(["--data", f"kind=huggingface,source={dataset_name}"])
+            data_entry = {
+                "kind": "huggingface",
+                "source": dataset_name,
+                "load_kwargs": {"split": "train"},
+            }
+            cmd.extend(["--data", json.dumps(data_entry)])
         else:
             if not os.path.exists(config.dataset):
                 raise FileNotFoundError(f"Dataset file not found: {config.dataset}")

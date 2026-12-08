@@ -44,6 +44,7 @@ dependencies = [
     "rich>=13.0.0",
     "requests>=2.28.0",
     "prometheus-client>=0.17.0",
+    "pandas>=2.0.0",  # MME: was only pulled in through vllm/guidellm, now optional
 ]
 
 [project.optional-dependencies]
