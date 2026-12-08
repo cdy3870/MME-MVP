@@ -1,4 +1,9 @@
-"""Benchmark provider implementations."""
+"""Benchmark provider implementations.
+
+Modified by MME (MOD-136), see UPSTREAM.md: with benchmark.quality_check, GuideLLM keeps
+every request's answer and sends temperature 0; max_tokens caps answers; results carry the
+path of the results file.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +17,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict
 
+from .. import executables
 from .config import BenchmarkConfig
 from .profiles import profile_from_dict
 
@@ -224,10 +230,10 @@ class GuideLLMBenchmark(BenchmarkProvider):
         """Validate runtime dependencies and inputs before launching."""
         import shutil
 
-        if shutil.which("guidellm") is None:
+        if shutil.which(executables.guidellm()) is None:
             raise RuntimeError(
-                "GuideLLM CLI not found on PATH. "
-                "Please install or provide the full path."
+                f"GuideLLM CLI not found: {executables.guidellm()!r}. "
+                "Install it, or set AUTO_TUNE_GUIDELLM to its full path."
             )
         if not (model_url.startswith("http://") or model_url.startswith("https://")):
             raise ValueError(f"Invalid model_url: {model_url!r} (expected http/https)")
@@ -314,7 +320,10 @@ class GuideLLMBenchmark(BenchmarkProvider):
         except json.JSONDecodeError as e:
             raise RuntimeError(f"Invalid JSON in results file: {e}")
 
-        return self._parse_guidellm_results(data)
+        result = self._parse_guidellm_results(data)
+        # MME (MOD-136): where this trial's answers are, for the quality check.
+        result["benchmark_results_file"] = str(results_file)
+        return result
 
     def _get_results_file_path(self) -> str:
         """
@@ -369,9 +378,20 @@ class GuideLLMBenchmark(BenchmarkProvider):
         ]
         if config.request_format is not None:
             backend_parts.append(f"request_format={config.request_format}")
+        # MME (MOD-136): greedy decoding and capped answers for the quality check.
+        if config.quality_check:
+            backend_parts.append("extras.body.temperature=0")
+        if config.max_tokens is not None:
+            backend_parts.append(f"max_tokens={config.max_tokens}")
+        # GuideLLM keeps every request's prompt and answer only without a sample_size.
+        metrics_spec = (
+            "kind=generative"
+            if config.quality_check
+            else f"kind=generative,sample_size={config.sample_requests}"
+        )
 
         return [
-            "guidellm",
+            executables.guidellm(),
             "run",
             "--backend",
             ",".join(backend_parts),
@@ -388,7 +408,7 @@ class GuideLLMBenchmark(BenchmarkProvider):
             "--constraint",
             f"kind=max_duration,seconds={config.max_seconds}",
             "--metrics",
-            f"kind=generative,sample_size={config.sample_requests}",
+            metrics_spec,
             "--output",
             f"kind=json,path={results_file}",
         ]
@@ -524,6 +544,13 @@ class GuideLLMBenchmark(BenchmarkProvider):
                 result[metric_name] = metric_data.get(
                     "median", metric_data.get("mean", 0.0)
                 )
+
+            # MME (MOD-136): request counts by outcome; "errored" includes requests the
+            # server refused (e.g. HTTP 400, longer than the context window).
+            totals = metrics.get("request_totals") or {}
+            for status in ("successful", "errored", "incomplete", "total"):
+                if isinstance(totals.get(status), (int, float)):
+                    result[f"requests_{status}"] = totals[status]
 
             return result
 

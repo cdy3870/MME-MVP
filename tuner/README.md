@@ -1,3 +1,8 @@
+> **MME fork (MOD-136).** This is a modified copy of
+> [InseeFrLab/auto-tuning-vllm](https://github.com/InseeFrLab/auto-tuning-vllm) (Apache 2.0).
+> What changed and why: [UPSTREAM.md](UPSTREAM.md). The MOD-136 study:
+> [examples/mme_qwen3_8b_l40.yaml](examples/mme_qwen3_8b_l40.yaml).
+
 # Auto-Tune vLLM
 
 [![CI](https://github.com/InseeFrLab/auto-tuning-vllm/actions/workflows/ci.yml/badge.svg)](https://github.com/InseeFrLab/auto-tuning-vllm/actions/workflows/ci.yml)

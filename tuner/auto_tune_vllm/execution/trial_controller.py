@@ -1,4 +1,10 @@
-"""Trial controller implementations for Ray and local execution."""
+"""Trial controller implementations for Ray and local execution.
+
+Modified by MME (MOD-136), see UPSTREAM.md: objective extraction keeps vllm_* metric ids
+as they are; vLLM and GuideLLM come from AUTO_TUNE_VLLM_PYTHON / AUTO_TUNE_GUIDELLM
+(executables.py); with metrics_scraping.gpu_capture, `migration-eval gpu capture` runs during
+each benchmark (execution/gpu_capture.py).
+"""
 
 from __future__ import annotations
 
@@ -9,6 +15,7 @@ import os
 import signal
 import subprocess
 import time
+from pathlib import Path
 from abc import ABC, abstractmethod
 from enum import Enum, auto
 from typing import Optional
@@ -20,6 +27,8 @@ except ImportError:
 
 from ..benchmarks.guidellm_multimodal import GuideLLMMultimodalBenchmark
 from ..benchmarks.providers import BenchmarkProvider, GuideLLMBenchmark
+from .. import executables
+from .gpu_capture import GpuCapture
 from ..benchmarks.trace_replay import GuideLLMTraceReplayBenchmark
 from ..core.config import MetricsScrapingConfig, VLLMMetricsScrapingConfig
 from ..core.trial import ExecutionInfo, TrialConfig, TrialResult
@@ -132,16 +141,14 @@ class BaseTrialController(TrialController):
 
         # Check if commands are available in PATH
         required_commands = {
-            "python3": "Python interpreter",
-            "guidellm": "GuideLLM CLI tool",
+            executables.vllm_python(): "Python interpreter with vLLM (AUTO_TUNE_VLLM_PYTHON)",
+            executables.guidellm(): "GuideLLM CLI tool (AUTO_TUNE_GUIDELLM)",
         }
-
-        import shutil
 
         missing_commands = []
 
         for command, description in required_commands.items():
-            if not shutil.which(command):
+            if not executables.available(command):
                 missing_commands.append(f"{command} ({description})")
 
         if missing_commands:
@@ -770,6 +777,7 @@ class BaseTrialController(TrialController):
                     server_info["url"], trial_config.benchmark_config
                 )
                 self._start_vllm_metrics_collector(trial_config, server_info, logger)
+                self._start_gpu_capture(trial_config)
                 return benchmark_process, time.time()
 
         except requests.exceptions.RequestException as e:
@@ -816,6 +824,7 @@ class BaseTrialController(TrialController):
             vllm_metrics = self._stop_vllm_metrics_collector()
             if vllm_metrics:
                 benchmark_result.update(vllm_metrics)
+            benchmark_result.update(self._stop_gpu_capture())
 
             # Check if vLLM server died during benchmark
             self._check_health_status()
@@ -851,6 +860,35 @@ class BaseTrialController(TrialController):
 
         return None  # Still running, continue polling
 
+    # --- MME (MOD-136): GPU capture during the benchmark ---------------------------------
+
+    def _start_gpu_capture(self, trial_config: TrialConfig) -> None:
+        self.gpu_capture = None
+        scraping = trial_config.metrics_scraping_config
+        settings = getattr(scraping, "gpu_capture", None)
+        if settings is None or not settings.enabled:
+            return
+        benchmark = trial_config.benchmark_config
+        profile_path = (
+            Path("/tmp/auto-tune-vllm-local-run/logs")
+            / trial_config.study_name
+            / "gpu_capture"
+            / f"{trial_config.trial_id}.json"
+        )
+        capture = GpuCapture(profile_path, benchmark.max_seconds, settings.interval_seconds)
+        if capture.start():
+            self.gpu_capture = capture
+        else:
+            self._gpu_capture_error = capture.error
+
+    def _stop_gpu_capture(self) -> dict:
+        capture = getattr(self, "gpu_capture", None)
+        if capture is None:
+            error = getattr(self, "_gpu_capture_error", None)
+            return {"gpu_capture_error": error} if error else {}
+        self.gpu_capture = None
+        return capture.stop()
+
     def _get_metrics_scraping_config(
         self, trial_config: TrialConfig
     ) -> VLLMMetricsScrapingConfig:
@@ -869,10 +907,15 @@ class BaseTrialController(TrialController):
             return
 
         required = optimization_config.resolve_required_vllm_metrics()
+        scraping = self._get_metrics_scraping_config(trial_config)
+        if getattr(scraping, "diagnostics", False):  # MME: always-on diagnostic metrics
+            from ..core.config import DIAGNOSTIC_VLLM_METRICS
+
+            for name, stats in DIAGNOSTIC_VLLM_METRICS.items():
+                required.setdefault(name, set()).update(stats)
         if not required:
             return
 
-        scraping = self._get_metrics_scraping_config(trial_config)
         metrics_url = server_info["url"].replace("/v1", "/metrics")
         self.vllm_metrics_collector = VLLMMetricsCollector(
             metrics_url=metrics_url,
@@ -901,7 +944,7 @@ class BaseTrialController(TrialController):
 
         # Build vLLM command
         cmd = [
-            "python3",
+            executables.vllm_python(),
             "-m",
             "vllm.entrypoints.openai.api_server",
             "--model",
@@ -1293,10 +1336,13 @@ class BaseTrialController(TrialController):
 
                 # Normalize the dict key so it matches the identifier used in the
                 # expression: if no percentile suffix is present, append "_median".
-                if not any(mk.endswith(f"_{p}") for p in valid_percentiles):
-                    dict_key = f"{mk}_median"
-                else:
+                # MME: vllm_<name>_<stat> ids are already complete (stat may be max/min).
+                if mk.startswith(("vllm_", "gpu_")) or any(
+                    mk.endswith(f"_{p}") for p in valid_percentiles
+                ):
                     dict_key = mk
+                else:
+                    dict_key = f"{mk}_median"
 
                 metric_values[dict_key] = float_value
 
@@ -1325,6 +1371,9 @@ class BaseTrialController(TrialController):
         self._flush_logger_handlers(controller_logger)
 
         self._stop_vllm_metrics_collector()
+        if getattr(self, "gpu_capture", None) is not None:  # MME
+            self.gpu_capture.kill()
+            self.gpu_capture = None
 
         # Terminate any running benchmark process
         if self.benchmark_provider:

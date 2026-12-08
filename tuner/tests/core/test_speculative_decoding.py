@@ -1,4 +1,7 @@
-"""Unit tests for speculative decoding configuration and Optuna integration."""
+"""Unit tests for speculative decoding configuration and Optuna integration.
+
+Modified by MME (MOD-136), see UPSTREAM.md: real rejection sampling and ngram.
+"""
 
 from __future__ import annotations
 
@@ -64,11 +67,13 @@ class TestSpeculativeDecodingConfigValidation:
                 ],
             )
 
-    def test_requires_exactly_one_synthetic_mode(self):
-        with pytest.raises(ValueError, match="exactly one of"):
+    def test_at_most_one_synthetic_mode(self):
+        with pytest.raises(ValueError, match="at most one of"):
             _base_spec_config(synthetic_acceptance_length=4)
 
-        with pytest.raises(ValueError, match="exactly one of"):
+    def test_real_mode_needs_num_speculative_tokens(self):
+        # MME: neither synthetic field = real rejection sampling, which needs k.
+        with pytest.raises(ValueError, match="needs num_speculative_tokens"):
             SpeculativeDecodingConfig(
                 enabled=True,
                 methods=[SpeculativeMethod(method="eagle3", model="org/draft")],
@@ -349,3 +354,123 @@ class TestStudyControllerTrialConfigIntegration:
         assert "speculative_config" in trial_config.parameters
         parsed = json.loads(trial_config.parameters["speculative_config"])
         assert parsed["method"] == "eagle3"
+
+
+# --- MME (MOD-136): real rejection sampling and ngram ------------------------------------------
+
+
+def _real_spec_config(**kwargs) -> SpeculativeDecodingConfig:
+    defaults = {
+        "enabled": True,
+        "allow_disabled": False,
+        "methods": [
+            SpeculativeMethod(method="ngram", model=""),
+            SpeculativeMethod(method="eagle3", model="RedHatAI/Qwen3-8B-speculator.eagle3"),
+        ],
+        "num_speculative_tokens": ListParameter(
+            name="spec_num_speculative_tokens", enabled=True, options=[2, 4]
+        ),
+    }
+    defaults.update(kwargs)
+    return SpeculativeDecodingConfig(**defaults)
+
+
+class TestRealRejectionSampling:
+    def test_real_mode_is_the_default(self):
+        spec = _real_spec_config()
+        assert spec.synthetic is False
+        assert _base_spec_config().synthetic is True
+
+    def test_real_mode_sends_no_synthetic_keys(self):
+        spec = _real_spec_config()
+        trial = FixedTrial({"spec_method": "eagle3", "spec_num_speculative_tokens": 4})
+        result = json.loads(spec.suggest(trial))
+        assert result == {
+            "method": "eagle3",
+            "num_speculative_tokens": 4,
+            "model": "RedHatAI/Qwen3-8B-speculator.eagle3",
+        }
+
+    def test_real_mode_static_k(self):
+        spec = _real_spec_config(
+            num_speculative_tokens=None, static_parameters={"num_speculative_tokens": 3}
+        )
+        result = json.loads(spec.suggest(FixedTrial({"spec_method": "eagle3"})))
+        assert result["num_speculative_tokens"] == 3
+        assert "rejection_sample_method" not in result
+
+    def test_real_mode_rejects_non_positive_k(self):
+        with pytest.raises(ValueError, match="positive integers"):
+            _real_spec_config(
+                num_speculative_tokens=ListParameter(
+                    name="spec_num_speculative_tokens", enabled=True, options=[0, 2]
+                )
+            )
+
+
+class TestNgram:
+    def test_ngram_takes_no_model(self):
+        assert SpeculativeMethod(method="ngram", model="").model == ""
+        with pytest.raises(ValueError, match="takes no model"):
+            SpeculativeMethod(method="ngram", model="org/draft")
+
+    def test_ngram_gets_lookup_keys_and_no_draft_settings(self):
+        spec = _real_spec_config(
+            static_parameters={
+                "prompt_lookup_max": 4,
+                "prompt_lookup_min": 2,
+                "draft_tensor_parallel_size": 1,
+            },
+            max_model_len=ListParameter(
+                name="spec_max_model_len", enabled=True, options=[4096, 8192]
+            ),
+        )
+        trial = FixedTrial({"spec_method": "ngram", "spec_num_speculative_tokens": 2})
+        result = json.loads(spec.suggest(trial))
+        assert result == {
+            "method": "ngram",
+            "num_speculative_tokens": 2,
+            "prompt_lookup_max": 4,
+            "prompt_lookup_min": 2,
+        }
+        # The draft max_model_len was not even suggested for ngram.
+        assert "spec_max_model_len" not in trial.params
+
+    def test_lookup_keys_only_go_to_ngram(self):
+        spec = _real_spec_config(
+            static_parameters={"prompt_lookup_max": 4, "draft_tensor_parallel_size": 1}
+        )
+        trial = FixedTrial({"spec_method": "eagle3", "spec_num_speculative_tokens": 2})
+        result = json.loads(spec.suggest(trial))
+        assert "prompt_lookup_max" not in result
+        assert result["draft_tensor_parallel_size"] == 1
+
+    def test_ngram_from_yaml(self, tmp_path):
+        config_path = tmp_path / "study.yaml"
+        config_path.write_text(
+            """
+study:
+  name: ngram_study
+optimization:
+  objective: {metric: output_tokens_per_second_mean, direction: maximize}
+  sampler: tpe
+  n_trials: 3
+benchmark:
+  benchmark_type: guidellm
+  model: Qwen/Qwen3-8B
+logging:
+  file_path: /tmp/auto-tune-vllm-test-logs
+parameters:
+  max_num_seqs: {enabled: true, options: [64, 128]}
+speculative_decoding:
+  enabled: true
+  methods:
+    - method: ngram
+  num_speculative_tokens: {enabled: true, options: [2, 4]}
+  static_parameters: {prompt_lookup_max: 4}
+"""
+        )
+        config = StudyConfig.from_file(str(config_path))
+        spec = config.speculative_decoding
+        assert spec is not None and spec.synthetic is False
+        assert [m.method for m in spec.methods] == ["ngram"]

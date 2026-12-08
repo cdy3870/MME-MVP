@@ -1,4 +1,7 @@
-"""Generic baseline behavior tests for StudyController."""
+"""Generic baseline behavior tests for StudyController.
+
+Modified by MME (MOD-136), see UPSTREAM.md: stubs completed for result constraints.
+"""
 
 from __future__ import annotations
 
@@ -12,9 +15,13 @@ class _StubTrial:
     def __init__(self, number: int):
         self.number = number
         self.user_attrs: dict[str, object] = {}
+        self.constraints: dict[str, float] = {}
 
     def set_user_attr(self, key: str, value: object) -> None:
         self.user_attrs[key] = value
+
+    def set_constraint(self, key: str, value: float) -> None:  # MME: result constraints
+        self.constraints[key] = value
 
 
 class _StubStudy:
@@ -72,7 +79,7 @@ def _make_config(
         parameters={},
         static_environment_variables=static_env or {},
         benchmark=SimpleNamespace(rate=1),
-        optimization=SimpleNamespace(objectives=[]),
+        optimization=SimpleNamespace(objectives=[], log_metrics=[], result_constraints=[]),
         logging_config=None,
     )
 

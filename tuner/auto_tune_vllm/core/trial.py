@@ -1,4 +1,8 @@
-"""Trial data structures and execution info."""
+"""Trial data structures and execution info.
+
+Modified by MME (MOD-136), see UPSTREAM.md: a None parameter value leaves the flag
+(or environment variable) unset, so vLLM's default applies.
+"""
 
 from __future__ import annotations
 
@@ -83,6 +87,9 @@ class TrialConfig:
             # Skip environment variables - they're handled separately
             if self._is_environment_parameter(param_name):
                 continue
+            # MME: a null choice means "leave the flag off" (vLLM's default)
+            if value is None:
+                continue
 
             # Convert underscore to dash for CLI
             cli_param = param_name.replace("_", "-")
@@ -109,7 +116,7 @@ class TrialConfig:
         # Add optimizable environment variables from parameters
         # (can override static ones)
         for param_name, value in self.parameters.items():
-            if self._is_environment_parameter(param_name):
+            if self._is_environment_parameter(param_name) and value is not None:  # MME
                 env_vars[param_name] = str(value)
 
         return env_vars

@@ -1,4 +1,7 @@
-"""Command-line interface for auto-tune-vllm."""
+"""Command-line interface for auto-tune-vllm.
+
+Modified by MME (MOD-136), see UPSTREAM.md: writes the results table and HTML report after a study.
+"""
 
 import logging
 import shutil
@@ -458,8 +461,29 @@ def run_optimization_sync(
     display_optimization_results(controller)
 
 
+def _write_results_table(controller: StudyController) -> None:
+    """MME (MOD-136): write results.md / results.json and report.html next to the study database."""
+    from ..reporting import results_table
+
+    storage_file = getattr(controller.config, "storage_file", None)
+    out_dir = Path(storage_file).parent if storage_file else Path(".")
+    try:
+        path = results_table.write(controller.study, out_dir)
+        console.print(f"[green]Results table: {path}[/green]")
+    except Exception as e:  # a report problem must not hide the study's results
+        console.print(f"[yellow]Could not write the results table: {e}[/yellow]")
+    try:
+        from ..reporting import html_report
+
+        path = html_report.write(controller.study, out_dir, controller.config)
+        console.print(f"[green]HTML report: {path}[/green]")
+    except Exception as e:
+        console.print(f"[yellow]Could not write the HTML report: {e}[/yellow]")
+
+
 def display_optimization_results(controller: StudyController):
     """Display optimization results in a nice table."""
+    _write_results_table(controller)  # MME (MOD-136)
     results = controller.get_optimization_results()
 
     console.print("\n[bold green]Optimization Results[/bold green]")

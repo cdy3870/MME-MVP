@@ -1,0 +1,123 @@
+# MOD-136: single-GPU tuning study, Qwen3-8B on one L40 (vLLM 0.33).
+#
+# Run (vLLM and GuideLLM in their own env, the tuner and migration-eval in the repo's .venv):
+#
+#   export AUTO_TUNE_VLLM_PYTHON=$HOME/miniconda3/envs/vllm/bin/python
+#   export AUTO_TUNE_GUIDELLM=$HOME/miniconda3/envs/vllm/bin/guidellm
+#   export AUTO_TUNE_MIGRATION_EVAL=$PWD/.venv/bin/migration-eval
+#   auto-tune-vllm optimize --config tuner/examples/mme_qwen3_8b_l40.yaml --max-concurrent-trials 1
+#
+# Afterwards (or after a resume): results.md / results.json next to the study database, or
+#   python -m auto_tune_vllm.reporting.results_table --config tuner/examples/mme_qwen3_8b_l40.yaml
+#
+# Time: ~6-7 min per trial (startup + 180 s benchmark) x (2 baselines + 1 starting point + 30
+# trials + 9 confirmation reruns) ~ 4.5-5 h.
+#
+# Before the first run, check on the GPU box:
+#   * flag spellings against `vllm serve --help` (a misspelt flag fails every trial that uses
+#     it, and the search then avoids that value for the wrong reason);
+#   * that GuideLLM reads the prompt column of the dataset (not one that includes the answer).
+
+study:
+  name: mod136_qwen3_8b_l40
+  storage_file: ./optuna_studies/mod136_qwen3_8b_l40/study.db
+
+optimization:
+  # Placeholder until the throughput/latency weights are decided (ticket decision 2):
+  # throughput per second of p95 latency.
+  objective:
+    metric: "output_tokens_per_second_mean / request_latency_p95"
+    direction: maximize
+  sampler: tpe
+  n_trials: 30
+  n_startup_trials: 8
+  result_constraints:
+    # Placeholder for the customer's latency target (ticket decision 1). End-to-end p95
+    # under 2 s is out of reach with 256-token answers, so this limits time to first token.
+    - {metric: time_to_first_token_ms_p95, max: 2000, name: ttft_p95_under_2s}
+  log_metrics: [request_latency_p95, time_to_first_token_ms_p95, inter_token_latency_ms_median]
+
+benchmark:
+  benchmark_type: guidellm
+  model: Qwen/Qwen3-8B
+  dataset: "hf://tatsu-lab/alpaca"  # real text: answers can be compared
+  rate: 64  # concurrent streams
+  max_seconds: 180
+  warmup: 0.1  # first 10% of the run left out of the metrics
+
+static_environment_variables:
+  VLLM_STARTUP_TIMEOUT: "900"
+
+static_parameters:
+  dtype: bfloat16
+  enable_request_id_headers: true
+
+parameters:
+  # Row 1: context window. Alpaca prompts are short; 4k already fits prompt + 256-token
+  # answers, so smaller windows mainly free KV cache. 40960 is the model's own maximum.
+  max_model_len: {options: [4096, 8192, 40960]}
+  # Row 2: GPU memory budget.
+  gpu_memory_utilization: {min: 0.85, max: 0.95, step: 0.01}
+  # Row 3: max concurrent requests.
+  max_num_seqs: {options: [32, 64, 128, 256]}
+  # Row 4: prefix caching (on by default; null = vLLM's default).
+  enable_prefix_caching: {options: [null, false]}
+  # Row 5: FP8 weights and KV cache (the L40 is Ada, compute capability 8.9: supported).
+  quantization: {options: [null, fp8]}
+  kv_cache_dtype: {options: [auto, fp8]}
+  # Row 6: tokens per step, and chunked prefill (null = on, vLLM's default).
+  max_num_batched_tokens: {options: [2048, 4096, 8192, 16384]}
+  enable_chunked_prefill: {options: [null, false]}
+  # Row 11: CUDA graphs and the attention backend (null = vLLM's choice: FLASH_ATTN here).
+  enforce_eager: {options: [null, true]}
+  attention_backend: {options: [null, FLASHINFER]}
+
+constraints:
+  # Without chunked prefill, a step must fit a whole prompt. Checked before vLLM starts.
+  - "(max_model_len - max_num_batched_tokens) if enable_chunked_prefill is False else 0"
+
+speculative_decoding:
+  enabled: true
+  allow_disabled: true
+  methods:
+    - method: ngram
+    - method: eagle3
+      model: RedHatAI/Qwen3-8B-speculator.eagle3
+  num_speculative_tokens: {enabled: true, options: [2, 4]}
+  static_parameters:
+    prompt_lookup_max: 4
+    prompt_lookup_min: 2
+    draft_tensor_parallel_size: 1
+  # No synthetic_acceptance_*: real rejection sampling, so answers stay the model's own.
+
+baseline:
+  repeats: 2  # the second run measures run-to-run noise (quality noise floor)
+
+starting_points:
+  # GPU-15's recommended settings. Written by hand until MOD-137 outputs vLLM flags.
+  - name: gpu15
+    parameters:
+      max_num_seqs: 128
+      gpu_memory_utilization: 0.92
+      max_num_batched_tokens: 8192
+
+quality:
+  enabled: true
+  min_agreement: 0.9  # token agreement with the baseline (lowered to the noise floor if needed)
+  max_tokens: 256
+
+confirmation:
+  enabled: true
+  repeats: 3
+
+metrics_scraping:
+  vllm:
+    scrape_interval_seconds: 2
+    diagnostics: true
+  gpu_capture:
+    enabled: true
+    interval_seconds: 1
+
+logging:
+  file_path: ./auto-tune-vllm-logs/mod136
+  log_level: INFO

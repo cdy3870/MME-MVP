@@ -1,4 +1,7 @@
-"""Benchmark configuration."""
+"""Benchmark configuration.
+
+Modified by MME (MOD-136), see UPSTREAM.md: quality_check and max_tokens.
+"""
 
 from dataclasses import dataclass
 from typing import Literal, Optional
@@ -55,6 +58,10 @@ class BenchmarkConfig:
 
     # Max detailed request samples stored in benchmark JSON output (GuideLLM sample_size).
     sample_requests: int = 0
+    # MME (MOD-136): set from the study's `quality` block. Keeps every request's prompt and
+    # answer (no sampling), sends temperature 0, and caps answers at max_tokens.
+    quality_check: bool = False
+    max_tokens: Optional[int] = None
 
     # Multimodal / advanced data pipeline (benchmark_type: guidellm_multimodal)
     data_args: Optional[dict] = None
@@ -96,6 +103,8 @@ class BenchmarkConfig:
                 "benchmark warmup and cooldown fractions must sum to less than 1 "
                 f"(got warmup={self.warmup}, cooldown={self.cooldown})"
             )
+        if self.max_tokens is not None and self.max_tokens <= 0:
+            raise ValueError(f"benchmark.max_tokens must be > 0; got {self.max_tokens}")
         if self.sample_requests < 0:
             raise ValueError(
                 f"benchmark.sample_requests must be >= 0; got {self.sample_requests}"

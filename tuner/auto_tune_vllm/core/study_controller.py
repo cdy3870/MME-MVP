@@ -1,4 +1,9 @@
-"""Study controller for orchestrating optimization studies."""
+"""Study controller for orchestrating optimization studies.
+
+Modified by MME (MOD-136), see UPSTREAM.md: trials are reported through `_report_result`,
+which sets result constraints and reports failures as infeasible COMPLETE trials (with the
+reason) instead of FAIL, so the sampler learns to avoid them.
+"""
 
 from __future__ import annotations
 
@@ -19,8 +24,16 @@ from optuna.trial import TrialState
 from ..execution.backends import ExecutionBackend, JobHandle
 from ..logging.manager import CentralizedLogger
 from .config import MetricsScrapingConfig, StudyConfig
+from .outcomes import (
+    constraint_values,
+    failure_stand_in_values,
+    report_constraints,
+)
+from . import quality as quality_check
 from .parameters import EnvironmentParameter, ListParameter, RangeParameter
 from .speculative import MIN_VLLM_VERSION, vllm_version_at_least
+from .starting_points import enqueue_starting_points
+from . import confirmation
 from .storage.postgres_utils import (
     create_database_if_not_exists,
     verify_database_connection,
@@ -74,6 +87,9 @@ class StudyController:
         self.baseline_results: dict[
             int, list[float]
         ] = {}  # concurrency -> objective_values
+        # MME: the quality check's reference answers and noise floor (core/quality.py)
+        self._reference_answers: dict[str, str] | None = None
+        self._noise_floor: float | None = None
 
     @staticmethod
     def get_study_identifier(study_name: str) -> str:
@@ -533,6 +549,12 @@ class StudyController:
             if self.config.baseline and self.config.baseline.enabled:
                 self._run_baseline_trials()
 
+            # MME: then the fixed starting points (e.g. GPU-15's settings), which the
+            # sampler hands out before proposing its own.
+            starting_points = getattr(self.config, "starting_points", None) or []
+            if starting_points:
+                enqueue_starting_points(self.study, starting_points, self.config.parameters)
+
             while self.completed_trials < total_trials:
                 # Submit new trials up to concurrency limit
                 self._submit_available_trials(
@@ -595,6 +617,11 @@ class StudyController:
                     f"Active trial IDs: {list(self.active_trials.keys())}"
                 )
                 self.active_trials.clear()  # Force clear to prevent infinite loop
+
+            # MME: rerun baseline, starting points and the best trial to check the gains
+            confirmation_config = getattr(self.config, "confirmation", None)
+            if confirmation_config is not None and confirmation_config.enabled:
+                self._run_confirmation()
 
             logger.info(f"Optimization completed: {self.completed_trials} trials")
             return self.study
@@ -737,24 +764,13 @@ class StudyController:
                 ):
                     self._set_trial_user_attributes(result.trial_number, result)
 
-                    if result.success and result.objective_values:
-                        self.study.tell(
-                            trial=result.trial_number,
-                            values=result.objective_values,
-                            state=TrialState.COMPLETE,
-                        )
+                    if self._report_result(result.trial_number, result):
                         logger.info(
                             "Trial %s completed successfully: %s",
                             trial_id,
                             result.objective_values,
                         )
                     else:
-                        # Failed trial
-                        self.study.tell(
-                            trial=result.trial_number,
-                            values=None,
-                            state=TrialState.FAIL,
-                        )
                         logger.error(f"Trial {trial_id} failed: {result.error_message}")
 
                     if result.trial_number in self.trial_objects:
@@ -777,6 +793,208 @@ class StudyController:
 
         return optimization_completed_count
 
+    # --- MME (MOD-136): confirmation reruns ------------------------------------------------
+
+    def _run_confirmation(self) -> None:
+        """Rerun baseline, starting points and the best trial, interleaved (core/confirmation.py)."""
+        from ..reporting.results_table import best_trial
+
+        reruns = confirmation.plan(self.study, self.config, best_trial(self.study))
+        if not reruns:
+            logger.warning("Confirmation: nothing to rerun (no feasible baseline or trial)")
+            return
+        logger.info("Confirmation: %d reruns", len(reruns))
+        startup_timeout = int(
+            self.config.static_environment_variables.get("VLLM_STARTUP_TIMEOUT", 300)
+        )
+        for index, rerun in enumerate(reruns):
+            trial = self.study.ask()
+            trial.set_user_attr("confirmation_of", rerun.label)
+            trial.set_user_attr("confirmation_source_trial", rerun.source_trial)
+            trial.set_user_attr("confirmation_parameters", rerun.parameters)
+            self.trial_objects[trial.number] = trial
+            trial_config = TrialConfig(
+                study_name=self.config.study_name,
+                trial_id=f"confirm_{index}_trial_{rerun.source_trial}",
+                trial_number=trial.number,
+                trial_type="confirmation",
+                parameters=dict(rerun.parameters),
+                parameter_configs=self.config.parameters,
+                static_environment_variables=self.config.static_environment_variables,
+                benchmark_config=self.config.benchmark,
+                optimization_config=self.config.optimization,
+                logging_config=self.config.logging_config,
+                metrics_scraping_config=getattr(
+                    self.config, "metrics_scraping", MetricsScrapingConfig()
+                ),
+                vllm_startup_timeout=startup_timeout,
+            )
+            logger.info(
+                "Confirmation %d/%d: %s (trial %s)",
+                index + 1, len(reruns), rerun.label, rerun.source_trial,
+            )
+            result = self._wait_for(
+                self.backend.submit_trial(trial_config),
+                timeout=startup_timeout + self.config.benchmark.max_seconds * 1.5 + 300,
+            )
+            if result is None:
+                self._report_failure(trial.number, "confirmation rerun timed out")
+                continue
+            self._set_trial_user_attributes(trial.number, result)
+            self._report_result(trial.number, result)
+            self.trial_objects.pop(trial.number, None)
+
+    def _wait_for(self, job_handle, timeout: float) -> TrialResult | None:
+        """Poll one submitted trial until it finishes; None on timeout."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            completed, _ = self.backend.poll_trials([job_handle])
+            if completed:
+                return completed[0]
+            time.sleep(POLL_RATE)
+        return None
+
+    # --- MME (MOD-136): result constraints and failures as infeasible trials -------------
+
+    def _report_result(self, trial_number: int, result: TrialResult) -> bool:
+        """Report a finished trial to Optuna with its constraints; True if it succeeded.
+
+        A success is told with its objective values. A failure (or a success without
+        objective values) is told COMPLETE with stand-in values and a violated
+        ``trial_failed`` constraint, and keeps its reason in ``failure_reason``.
+        """
+        success = bool(result.success and result.objective_values)
+        if not success:
+            reason = result.error_message or "no objective values"
+            self._report_failure(trial_number, reason, result.error_type)
+            return False
+        trial = self.trial_objects.get(trial_number)
+        if trial is not None:
+            values = constraint_values(
+                self._result_constraints(), result.detailed_metrics, success=True
+            )
+            values.update(self._check_quality(trial, result))
+            report_constraints(trial, values)
+        else:
+            logger.warning(
+                "Trial %s not in cache; reporting without constraints", trial_number
+            )
+        self.study.tell(
+            trial=trial_number,
+            values=result.objective_values,
+            state=TrialState.COMPLETE,
+        )
+        return True
+
+    def _check_quality(self, trial: optuna.Trial, result: TrialResult) -> dict[str, float]:
+        """Compare a successful trial's answers with the reference; its constraint value.
+
+        The first baseline's answers become the reference; later baseline repeats measure
+        the noise floor. Neither gets a quality constraint. Returns {} when the check is off
+        or can't run (the reason is kept on the trial).
+        """
+        config = getattr(self.config, "quality", None)
+        if config is None or not config.enabled:
+            return {}
+        answers = quality_check.load_answers(
+            (result.detailed_metrics or {}).get("benchmark_results_file")
+        )
+        if not answers:
+            trial.set_user_attr("quality_unchecked", "no answers in the benchmark results")
+            return {}
+
+        if result.trial_type == "baseline":
+            if self._load_reference() is None:
+                self._reference_answers = answers
+                path = result.detailed_metrics["benchmark_results_file"]
+                self.study.set_user_attr("quality_reference_file", path)
+                trial.set_user_attr("quality_reference", True)
+                return {}
+            agreement = quality_check.compare(self._reference_answers, answers)
+            self._set_quality_attrs(trial, agreement)
+            if agreement.token_agreement is not None and agreement.pairs >= config.min_pairs:
+                floor = agreement.token_agreement
+                self._noise_floor = floor if self._noise_floor is None else min(self._noise_floor, floor)
+                self.study.set_user_attr("quality_noise_floor", self._noise_floor)
+            return {}
+
+        reference = self._load_reference()
+        if reference is None:
+            trial.set_user_attr("quality_unchecked", "no baseline answers to compare with")
+            return {}
+        agreement = quality_check.compare(reference, answers)
+        needed = quality_check.threshold(config, self._load_noise_floor())
+        self._set_quality_attrs(trial, agreement)
+        trial.set_user_attr("quality_threshold", round(needed, 4))
+        parameters = {**(self.config.static_parameters or {}), **trial.params}
+        if quality_check.unexpected_divergence(config, agreement, parameters):
+            trial.set_user_attr("quality_unexpected_divergence", True)
+            logger.warning(
+                "Trial %s changed answers (token agreement %.3f) without an "
+                "answer-changing setting; worth a look",
+                trial.number,
+                agreement.token_agreement,
+            )
+        return {
+            quality_check.QUALITY_CONSTRAINT: quality_check.constraint_value(
+                config, agreement, needed
+            )
+        }
+
+    def _load_reference(self) -> dict[str, str] | None:
+        """The reference answers, reloaded from the study after a resume."""
+        if self._reference_answers is None:
+            path = self.study.user_attrs.get("quality_reference_file")
+            if path:
+                self._reference_answers = quality_check.load_answers(path)
+        return self._reference_answers
+
+    def _load_noise_floor(self) -> float | None:
+        if self._noise_floor is None:
+            self._noise_floor = self.study.user_attrs.get("quality_noise_floor")
+        return self._noise_floor
+
+    @staticmethod
+    def _set_quality_attrs(trial: optuna.Trial, agreement) -> None:
+        trial.set_user_attr("quality_pairs", agreement.pairs)
+        if agreement.exact_match is not None:
+            trial.set_user_attr("quality_exact_match", round(agreement.exact_match, 4))
+            trial.set_user_attr("quality_token_agreement", round(agreement.token_agreement, 4))
+
+    def _result_constraints(self) -> list:
+        return getattr(self.config.optimization, "result_constraints", None) or []
+
+    def _report_failure(
+        self, trial_number: int, reason: str, error_type: str | None = None
+    ) -> None:
+        """Tell a failed trial as infeasible, so the sampler steers away from it."""
+        trial = self.trial_objects.get(trial_number)
+        if trial is None:
+            # Without the live trial we can't set constraints; fall back to upstream FAIL.
+            self.study.tell(trial=trial_number, values=None, state=TrialState.FAIL)
+            return
+        trial.set_user_attr("failure_reason", reason[:2000])
+        if error_type:
+            trial.set_user_attr("error_type", error_type)
+        report_constraints(
+            trial,
+            constraint_values(self._result_constraints(), None, success=False),
+        )
+        directions = [
+            "maximize" if d == optuna.study.StudyDirection.MAXIMIZE else "minimize"
+            for d in self.study.directions
+        ]
+        completed = [
+            t.values
+            for t in self.study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
+            if "failure_reason" not in t.user_attrs
+        ]
+        self.study.tell(
+            trial=trial_number,
+            values=failure_stand_in_values(completed, directions),
+            state=TrialState.COMPLETE,
+        )
+
     def _is_duplicate_trial(self, params: dict[str, int | float | str | bool]) -> bool:
         """
         Check if the given parameters match any previously failed trial.
@@ -798,7 +1016,10 @@ class StudyController:
         failed_trials = [
             trial
             for trial in self.study.trials
-            if trial.state in (TrialState.FAIL, TrialState.PRUNED)
+            if (
+                trial.state in (TrialState.FAIL, TrialState.PRUNED)
+                or "failure_reason" in trial.user_attrs  # MME: failures are COMPLETE
+            )
             and not trial.user_attrs.get("is_baseline", False)
         ]
 
@@ -954,6 +1175,7 @@ class StudyController:
             )
 
         self._set_log_metric_user_attrs(trial, result)
+        self._store_trial_metrics(trial, result)  # MME
 
         # Log timing attributes stored
         if result.execution_info:
@@ -964,6 +1186,27 @@ class StudyController:
                 f"total={result.execution_info.duration_seconds}s, "
                 f"status={result.execution_info.trial_status}"
             )
+
+    @staticmethod
+    def _store_trial_metrics(trial: optuna.Trial, result: TrialResult) -> None:
+        """Keep a successful trial's numeric metrics on it (MME, MOD-136).
+
+        The results table (reporting/results_table.py) is built from the study alone, so it
+        works after a resume and needs no other files. GPU capture's machine readings and
+        findings are kept alongside.
+        """
+        metrics = result.detailed_metrics or {}
+        if not result.success or not metrics:
+            return
+        numbers = {
+            key: float(value)
+            for key, value in metrics.items()
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+        }
+        trial.set_user_attr("metrics", numbers)
+        for key in ("machine_readings", "gpu_findings", "gpu_capture_error"):
+            if metrics.get(key):
+                trial.set_user_attr(key, metrics[key])
 
     def _set_log_metric_user_attrs(
         self, trial: optuna.Trial, result: TrialResult
@@ -1184,8 +1427,17 @@ class StudyController:
             return
         logger.info("🔄 Running baseline trials...")
 
-        for concurrency in self.config.baseline.concurrency_levels:
-            logger.info(f"Running baseline trial with concurrency={concurrency}")
+        repeats = getattr(self.config.baseline, "repeats", 1) or 1
+        runs = [
+            (concurrency, repeat)
+            for concurrency in self.config.baseline.concurrency_levels
+            for repeat in range(repeats)
+        ]
+        for concurrency, repeat in runs:
+            logger.info(
+                f"Running baseline trial with concurrency={concurrency}"
+                + (f" (repeat {repeat + 1}/{repeats})" if repeats > 1 else "")
+            )
 
             # Create baseline trial config with custom parameters from config and adds
             # max-num-seqs when needed. Start with static parameters that apply to all
@@ -1216,6 +1468,7 @@ class StudyController:
             # Mark this trial as a baseline with user attributes
             trial.set_user_attr("is_baseline", True)
             trial.set_user_attr("baseline_concurrency", concurrency)
+            trial.set_user_attr("baseline_repeat", repeat)
 
             # Cache trial object for setting additional user attributes later
             self.trial_objects[trial.number] = trial
@@ -1223,7 +1476,8 @@ class StudyController:
             # Create special baseline trial configuration
             baseline_trial_config = TrialConfig(
                 study_name=self.config.study_name,
-                trial_id=f"baseline_concurrency_{concurrency}",
+                trial_id=f"baseline_concurrency_{concurrency}"
+                + (f"_repeat_{repeat}" if repeats > 1 else ""),
                 trial_number=trial.number,  # Use Optuna trial number
                 trial_type="baseline",
                 parameters=baseline_parameters,
@@ -1277,16 +1531,13 @@ class StudyController:
                             logger.info(
                                 f"   Objectives: {trial_result.objective_values}"
                             )
-                            # Store baseline results for comparison
-                            self.baseline_results[concurrency] = (
-                                trial_result.objective_values
+                            # Store baseline results for comparison (the first
+                            # successful repeat; repeats only measure noise)
+                            self.baseline_results.setdefault(
+                                concurrency, trial_result.objective_values
                             )
                             # Report to Optuna so it appears in dashboard
-                            self.study.tell(
-                                trial=trial.number,
-                                values=trial_result.objective_values,
-                                state=TrialState.COMPLETE,
-                            )
+                            self._report_result(trial.number, trial_result)
                             # Count baseline trial as completed
                             self.completed_trials += 1
                         else:
@@ -1294,12 +1545,8 @@ class StudyController:
                                 f"❌ Baseline trial failed: "
                                 f"{trial_result.error_message}"
                             )
-                            # Report failure to Optuna
-                            self.study.tell(
-                                trial=trial.number,
-                                values=None,
-                                state=TrialState.FAIL,
-                            )
+                            # Report failure to Optuna (infeasible, with the reason)
+                            self._report_result(trial.number, trial_result)
                             # Count baseline trial as completed (even if failed)
                             self.completed_trials += 1
 
@@ -1319,10 +1566,8 @@ class StudyController:
                         f"timed out after {timeout_seconds} seconds"
                     )
                     # Report timeout as failure to Optuna
-                    self.study.tell(
-                        trial=trial.number,
-                        values=None,
-                        state=TrialState.FAIL,
+                    self._report_failure(
+                        trial.number, f"timed out after {timeout_seconds} seconds"
                     )
                     # Count baseline trial as completed (even if timed out)
                     self.completed_trials += 1
@@ -1336,11 +1581,7 @@ class StudyController:
                     f"(concurrency={concurrency}) failed: {e}"
                 )
                 # Report exception as failure to Optuna
-                self.study.tell(
-                    trial=trial.number,
-                    values=None,
-                    state=TrialState.FAIL,
-                )
+                self._report_failure(trial.number, str(e))
                 # Count baseline trial as completed (even if excepted)
                 self.completed_trials += 1
                 # Clean up trial object cache

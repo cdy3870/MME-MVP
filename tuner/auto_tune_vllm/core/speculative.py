@@ -1,4 +1,10 @@
-"""Speculative decoding configuration for vLLM synthetic benchmarking."""
+"""Speculative decoding configuration for vLLM benchmarking.
+
+Modified by MME (MOD-136), see UPSTREAM.md: real rejection sampling is the default (the
+synthetic mode assumes acceptance rates and changes the model's answers, so it is kept for
+synthetic-prompt benchmarks only), and the `ngram` method (prompt lookup, no draft model) is
+added.
+"""
 
 from __future__ import annotations
 
@@ -11,13 +17,17 @@ import optuna
 
 from .parameters import ListParameter, ParameterConfig
 
-VALID_METHODS = frozenset({"mtp", "eagle", "eagle3", "dflash", "qwen3_next_mtp"})
-# Native MTP methods where the draft head lives in the target; `model` is optional
-# in study YAML and omitted from --speculative-config when unset.
-OPTIONAL_MODEL_METHODS = frozenset({"qwen3_next_mtp"})
+VALID_METHODS = frozenset({"ngram", "mtp", "eagle", "eagle3", "dflash", "qwen3_next_mtp"})
+# Methods that need no separate draft model: native MTP (the draft head lives in the target)
+# and ngram (drafts by looking up the prompt). `model` is optional in study YAML and omitted
+# from --speculative-config when unset; ngram never sends one.
+OPTIONAL_MODEL_METHODS = frozenset({"qwen3_next_mtp", "ngram"})
+NO_MODEL_METHODS = frozenset({"ngram"})
+# ngram's lookup window, sent only when the chosen method is ngram.
+NGRAM_SPEC_KEYS = frozenset({"prompt_lookup_max", "prompt_lookup_min"})
 STATIC_SPEC_KEYS = frozenset(
     {"draft_tensor_parallel_size", "max_model_len", "num_speculative_tokens"}
-)
+) | NGRAM_SPEC_KEYS
 MIN_VLLM_VERSION = (0, 20)
 
 
@@ -52,6 +62,11 @@ class SpeculativeMethod:
                 f"Invalid speculative method {self.method!r}. "
                 f"Valid options: {sorted(VALID_METHODS)}"
             )
+        if self.method in NO_MODEL_METHODS and self.model:
+            raise ValueError(
+                f"speculative_decoding.methods entry for {self.method!r} takes no model "
+                "(it drafts from the prompt)"
+            )
         if not self.model and self.method not in OPTIONAL_MODEL_METHODS:
             raise ValueError(
                 f"speculative_decoding.methods entry for {self.method!r} "
@@ -61,7 +76,14 @@ class SpeculativeMethod:
 
 @dataclass
 class SpeculativeDecodingConfig:
-    """Study-level speculative decoding search space."""
+    """Study-level speculative decoding search space.
+
+    Acceptance mode: with neither ``synthetic_acceptance_rates`` nor
+    ``synthetic_acceptance_length`` set, vLLM verifies drafts against the target model (real
+    rejection sampling: the answers are the target's own, so they can be quality-checked).
+    With one of them set, vLLM accepts drafts at the assumed rates instead (synthetic mode,
+    for synthetic prompts where real acceptance means nothing; the answers change).
+    """
 
     enabled: bool = False
     allow_disabled: bool = True
@@ -118,13 +140,15 @@ class SpeculativeDecodingConfig:
 
         has_rates = self.synthetic_acceptance_rates is not None
         has_length = self.synthetic_acceptance_length is not None
-        if has_rates == has_length:
+        if has_rates and has_length:
             raise ValueError(
-                "speculative_decoding requires exactly one of "
+                "speculative_decoding takes at most one of "
                 "synthetic_acceptance_rates or synthetic_acceptance_length"
             )
 
-        if has_rates:
+        if not self.synthetic:
+            self._validate_real_mode()
+        elif has_rates:
             if not self.synthetic_acceptance_rates:
                 raise ValueError(
                     "speculative_decoding.synthetic_acceptance_rates must be non-empty"
@@ -166,6 +190,31 @@ class SpeculativeDecodingConfig:
                     "is required when using synthetic_acceptance_length"
                 )
             self._validate_k(static_k, length)
+
+    @property
+    def synthetic(self) -> bool:
+        """True when acceptance is simulated at assumed rates instead of verified."""
+        return (
+            self.synthetic_acceptance_rates is not None
+            or self.synthetic_acceptance_length is not None
+        )
+
+    def _validate_real_mode(self) -> None:
+        """Real rejection sampling: k must be fixed or tuned from a list of options."""
+        static_k = self.static_parameters.get("num_speculative_tokens")
+        tuned = (
+            self.num_speculative_tokens is not None and self.num_speculative_tokens.enabled
+        )
+        if static_k is None and not tuned:
+            raise ValueError(
+                "speculative_decoding needs num_speculative_tokens: fix it in "
+                "static_parameters or tune it (enabled: true with options: [...])"
+            )
+        if static_k is not None:
+            self._validate_k(static_k, static_k)
+        if tuned:
+            options = getattr(self.num_speculative_tokens, "options", None) or []
+            self._validate_num_speculative_tokens_param(max(options, default=1))
 
     def _reject_static_and_tunable_conflict(
         self, key: str, param: ParameterConfig | None
@@ -218,6 +267,14 @@ class SpeculativeDecodingConfig:
                 f"the available synthetic acceptance slots ({max_k})"
             )
 
+    def _resolve_real_k(self, trial: optuna.Trial) -> int:
+        """Resolve k for real rejection sampling (validated: fixed or tuned)."""
+        static_k = self.static_parameters.get("num_speculative_tokens")
+        if static_k is not None:
+            return static_k
+        assert self.num_speculative_tokens is not None
+        return int(self.num_speculative_tokens.generate_optuna_suggest(trial))
+
     def _resolve_num_speculative_tokens(self, trial: optuna.Trial, max_k: int) -> int:
         """Resolve k for synthetic_acceptance_rates mode."""
         static_k = self.static_parameters.get("num_speculative_tokens")
@@ -244,11 +301,19 @@ class SpeculativeDecodingConfig:
             entry.model for entry in self.methods if entry.method == chosen_method
         )
 
-        if self.synthetic_acceptance_rates is not None:
+        spec_dict: dict[str, Any]
+        if not self.synthetic:
+            spec_dict = {
+                "method": chosen_method,
+                "num_speculative_tokens": self._resolve_real_k(trial),
+            }
+            if model:
+                spec_dict["model"] = model
+        elif self.synthetic_acceptance_rates is not None:
             rates = self.synthetic_acceptance_rates
             k = self._resolve_num_speculative_tokens(trial, len(rates))
             acceptance_rates = rates[:k]
-            spec_dict: dict[str, Any] = {
+            spec_dict = {
                 "method": chosen_method,
                 "num_speculative_tokens": k,
                 "rejection_sample_method": "synthetic",
@@ -267,10 +332,20 @@ class SpeculativeDecodingConfig:
             if model:
                 spec_dict["model"] = model
 
-        spec_dict.update(self.static_parameters)
+        spec_dict.update(
+            {
+                key: value
+                for key, value in self.static_parameters.items()
+                if key not in NGRAM_SPEC_KEYS or chosen_method == "ngram"
+            }
+        )
+        if chosen_method in NO_MODEL_METHODS:
+            # ngram drafts from the prompt and has no draft model to size or parallelise.
+            spec_dict.pop("draft_tensor_parallel_size", None)
 
         if (
-            "draft_tensor_parallel_size" not in spec_dict
+            chosen_method not in NO_MODEL_METHODS
+            and "draft_tensor_parallel_size" not in spec_dict
             and self.draft_tensor_parallel_size is not None
             and self.draft_tensor_parallel_size.enabled
         ):
@@ -279,7 +354,8 @@ class SpeculativeDecodingConfig:
             )
 
         if (
-            "max_model_len" not in spec_dict
+            chosen_method not in NO_MODEL_METHODS
+            and "max_model_len" not in spec_dict
             and self.max_model_len is not None
             and self.max_model_len.enabled
         ):

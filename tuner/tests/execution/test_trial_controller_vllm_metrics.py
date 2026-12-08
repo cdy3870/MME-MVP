@@ -1,11 +1,19 @@
-"""Unit tests for vLLM metrics integration in trial controller."""
+"""Unit tests for vLLM metrics integration in trial controller.
+
+Modified by MME (MOD-136), see UPSTREAM.md: diagnostic metrics are scraped by default.
+"""
 
 from __future__ import annotations
 
 from unittest.mock import MagicMock
 
 from auto_tune_vllm.benchmarks.config import BenchmarkConfig
-from auto_tune_vllm.core.config import ObjectiveConfig, OptimizationConfig
+from auto_tune_vllm.core.config import (
+    MetricsScrapingConfig,
+    ObjectiveConfig,
+    OptimizationConfig,
+    VLLMMetricsScrapingConfig,
+)
 from auto_tune_vllm.core.trial import ExecutionInfo, TrialConfig
 from auto_tune_vllm.execution.trial_controller import LocalTrialController
 
@@ -37,6 +45,10 @@ def _make_trial_config(log_metrics: list[str] | None = None) -> TrialConfig:
 def test_start_vllm_metrics_collector_skipped_when_no_required_metrics():
     controller = LocalTrialController()
     trial_config = _make_trial_config(log_metrics=["request_latency_p95"])
+    # MME: diagnostic metrics are scraped by default; with them off, nothing is required.
+    trial_config.metrics_scraping_config = MetricsScrapingConfig(
+        vllm=VLLMMetricsScrapingConfig(diagnostics=False)
+    )
 
     controller._start_vllm_metrics_collector(
         trial_config,
@@ -45,6 +57,31 @@ def test_start_vllm_metrics_collector_skipped_when_no_required_metrics():
     )
 
     assert controller.vllm_metrics_collector is None
+
+
+def test_diagnostic_metrics_are_scraped_by_default(monkeypatch):
+    """MME: KV cache use, preemptions, queue and prefix cache are scraped on every trial."""
+    import auto_tune_vllm.execution.trial_controller as tc
+
+    started = {}
+
+    class _Collector:
+        def __init__(self, metrics_url, required, **kwargs):
+            started.update(required)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(tc, "VLLMMetricsCollector", _Collector)
+    controller = LocalTrialController()
+    controller._start_vllm_metrics_collector(
+        _make_trial_config(log_metrics=["request_latency_p95"]),
+        {"url": "http://localhost:8000/v1"},
+        MagicMock(),
+    )
+    assert started["kv_cache_usage_perc"] == {"max", "mean"}
+    assert started["num_preemptions_total"] == {"max"}
+    assert "prefix_cache_queries_total" in started
 
 
 def test_handle_benchmark_running_merges_vllm_metrics(monkeypatch):

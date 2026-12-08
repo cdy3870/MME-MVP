@@ -7,6 +7,7 @@ import signal
 import subprocess
 from pathlib import Path
 
+from .. import executables
 from .config import BenchmarkConfig
 from .profiles import (
     ReplayProfile,
@@ -68,7 +69,7 @@ class GuideLLMTraceReplayBenchmark(GuideLLMBenchmark):
         processor = config.processor if config.processor is not None else config.model
 
         cmd = [
-            "guidellm",
+            executables.guidellm(),  # MME: AUTO_TUNE_GUIDELLM, see UPSTREAM.md
             "run",
             "--backend",
             f"kind=openai_http,target={model_url},model={config.model}",

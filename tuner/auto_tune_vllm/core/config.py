@@ -14,6 +14,21 @@ import yaml
 
 from auto_tune_vllm.core.constraint import Constraint
 
+# MME (MOD-136), see UPSTREAM.md: objectives may reference scraped vLLM metrics
+# (vllm_<prometheus_name>_<stat>), and optimization.result_constraints limits what a trial
+# measured (see core/outcomes.py).
+from .outcomes import ResultConstraint, is_extra_identifier, metric_names, parse_result_constraints
+
+# MME (MOD-136): baseline.repeats (repeat the baseline to measure run-to-run noise) and
+# top-level starting_points (fixed settings queued first, e.g. GPU-15's).
+from .starting_points import StartingPoint, parse_starting_points
+
+# MME (MOD-136): the quality check against the baseline's answers (core/quality.py).
+from .quality import QualityConfig, parse_quality
+
+# MME (MOD-136): confirmation reruns after the search (core/confirmation.py).
+from .confirmation import ConfirmationConfig, parse_confirmation
+
 from ..benchmarks.config import BenchmarkConfig
 from .parameters import (
     BooleanParameter,
@@ -83,7 +98,9 @@ class ObjectiveConfig:
         for node in ast.walk(tree):
             if isinstance(node, ast.Name):
                 name = node.id
-                if name not in self.valid_metrics_combined:
+                if name not in self.valid_metrics_combined and not is_extra_identifier(
+                    name
+                ):
                     raise ValueError(
                         f"Unknown metric {name!r} in expression {self.metric!r}. "
                         f"Valid metrics: {sorted(self.valid_metrics_combined)}"
@@ -99,7 +116,7 @@ class ObjectiveConfig:
 
         breaks_metrics = self._break_down_objectives()
         for m in breaks_metrics:
-            if m not in self.valid_metrics_combined:
+            if m not in self.valid_metrics_combined and not is_extra_identifier(m):
                 raise ValueError(
                     f"Invalid metric '{self.metric}'. Valid options: {self.valid_metrics_combined}"
                 )
@@ -109,6 +126,18 @@ class ObjectiveConfig:
                 f"Valid options: {self.valid_directions}"
             )
 
+
+# MME (MOD-136): vLLM metrics scraped on every trial when metrics_scraping.vllm.diagnostics
+# is on (names as vLLM >= 0.11 exports them; counters by their *_total sample name, where
+# "max" is the change over the benchmark window).
+DIAGNOSTIC_VLLM_METRICS: dict[str, set[str]] = {
+    "kv_cache_usage_perc": {"max", "mean"},
+    "num_preemptions_total": {"max"},
+    "num_requests_waiting": {"max", "mean"},
+    "num_requests_running": {"max", "mean"},
+    "prefix_cache_hits_total": {"max"},
+    "prefix_cache_queries_total": {"max"},
+}
 
 VLLM_LOG_METRIC_STATS = (
     "std_dev",
@@ -151,6 +180,9 @@ class VLLMMetricsScrapingConfig:
 
     scrape_interval_seconds: float = 10.0
     align_with_benchmark_window: bool = True
+    # MME (MOD-136): always scrape DIAGNOSTIC_VLLM_METRICS (KV cache use, preemptions,
+    # queue, prefix cache), for the results table and the diagnosis of each trial.
+    diagnostics: bool = True
 
     def __post_init__(self) -> None:
         if self.scrape_interval_seconds <= 0:
@@ -161,10 +193,23 @@ class VLLMMetricsScrapingConfig:
 
 
 @dataclass
+class GpuCaptureConfig:
+    """MME (MOD-136): run `migration-eval gpu capture` during each benchmark."""
+
+    enabled: bool = False
+    interval_seconds: float = 1.0
+
+    def __post_init__(self) -> None:
+        if self.interval_seconds <= 0:
+            raise ValueError("metrics_scraping.gpu_capture.interval_seconds must be > 0")
+
+
+@dataclass
 class MetricsScrapingConfig:
     """Metrics scraping configuration."""
 
     vllm: VLLMMetricsScrapingConfig = field(default_factory=VLLMMetricsScrapingConfig)
+    gpu_capture: GpuCaptureConfig = field(default_factory=GpuCaptureConfig)  # MME
 
 
 @dataclass
@@ -190,6 +235,8 @@ class OptimizationConfig:
     log_metrics: Optional[List[str]] = (
         None  # Optional metrics copied to Optuna trial user attrs (dashboard)
     )
+    # MME: limits on measured results, e.g. [{metric: request_latency_p95, max: 2.0}]
+    result_constraints: Optional[List[ResultConstraint]] = None
 
     def __post_init__(self):
         """Process and validate optimization configuration."""
@@ -199,9 +246,17 @@ class OptimizationConfig:
             self._validate_structured_format()
         elif self.objective:
             self._convert_old_format()
+        elif self.objectives:
+            # MME fix: `objective:` / `objectives:` without `approach:` used to fall through
+            # to the default and silently replace the configured objective.
+            self.approach = (
+                "single_objective" if len(self.objectives) == 1 else "multi_objective"
+            )
+            self._validate_structured_format()
         else:
             self._apply_default_config()
         self._validate_log_metrics()
+        self.result_constraints = parse_result_constraints(self.result_constraints)
 
     def _validate_log_metrics(self) -> None:
         """Normalize and validate log_metrics (independent of objective setup)."""
@@ -231,9 +286,15 @@ class OptimizationConfig:
                 )
 
     def resolve_required_vllm_metrics(self) -> dict[str, set[str]]:
-        """Return Prometheus metrics and stats required by log_metrics (P1 only)."""
+        """Return Prometheus metrics and stats required by log_metrics, objectives and
+        result constraints (MME: objectives and constraints may use vLLM metrics)."""
         required: dict[str, set[str]] = {}
-        for name in self.log_metrics or []:
+        names = list(self.log_metrics or [])
+        for objective in self.objectives or []:
+            names += metric_names(objective.metric)
+        for constraint in self.result_constraints or []:
+            names += constraint.metric_names
+        for name in names:
             if not name.startswith("vllm_"):
                 continue
             prometheus_name, stat = parse_vllm_log_metric_id(name)
@@ -371,7 +432,7 @@ class OptimizationConfig:
         obj = self.objectives[objective_index]
         metrics = obj._break_down_objectives()
         for m in metrics:
-            if m.endswith("_median"):
+            if m.endswith("_median") and not m.startswith("vllm_"):
                 objs.append(m[: -len("_median")])
             else:
                 objs.append(m)
@@ -390,9 +451,12 @@ class BaselineConfig:
     parameters: Dict[str, Any] = field(
         default_factory=dict
     )  # Custom parameters for baseline trials
+    repeats: int = 1  # MME: runs per concurrency level; 2+ measures run-to-run noise
 
     def __post_init__(self):
         """Validate baseline configuration."""
+        if not isinstance(self.repeats, int) or self.repeats < 1:
+            raise ValueError(f"baseline.repeats must be a positive integer, got {self.repeats!r}")
         if self.enabled and not self.concurrency_levels:
             raise ValueError(
                 "Baseline configuration requires at least one concurrency level"
@@ -445,6 +509,9 @@ class StudyConfig:
         default_factory=MetricsScrapingConfig
     )
     speculative_decoding: Optional[SpeculativeDecodingConfig] = None
+    starting_points: List[StartingPoint] = field(default_factory=list)  # MME
+    quality: QualityConfig = field(default_factory=QualityConfig)  # MME
+    confirmation: ConfirmationConfig = field(default_factory=ConfirmationConfig)  # MME
 
     @classmethod
     def from_file(
@@ -698,6 +765,7 @@ class ConfigValidator:
         vllm_scraping_data = metrics_scraping_data.get("vllm") or {}
         metrics_scraping = MetricsScrapingConfig(
             vllm=VLLMMetricsScrapingConfig(**vllm_scraping_data),
+            gpu_capture=GpuCaptureConfig(**(metrics_scraping_data.get("gpu_capture") or {})),
         )
 
         # Handle optional database_url and storage_file
@@ -782,7 +850,32 @@ class ConfigValidator:
             constraints=constraints,
             metrics_scraping=metrics_scraping,
             speculative_decoding=speculative_decoding,
+            starting_points=parse_starting_points(raw_config.get("starting_points")),
+            quality=self._parse_quality(raw_config.get("quality"), benchmark, speculative_decoding),
+            confirmation=parse_confirmation(raw_config.get("confirmation")),
         )
+
+    @staticmethod
+    def _parse_quality(raw, benchmark, speculative_decoding) -> QualityConfig:
+        """Parse the quality block and switch the benchmark to greedy, kept answers (MME)."""
+        quality = parse_quality(raw)
+        if not quality.enabled:
+            return quality
+        if benchmark.use_synthetic_data:
+            raise ValueError(
+                "quality.enabled needs a dataset of real text (benchmark.dataset): "
+                "synthetic prompts' answers can't be compared"
+            )
+        if speculative_decoding is not None and speculative_decoding.enabled and speculative_decoding.synthetic:
+            raise ValueError(
+                "quality.enabled can't be used with synthetic speculative acceptance "
+                "(synthetic_acceptance_rates/_length): it changes the answers. Use real "
+                "rejection sampling (omit both)."
+            )
+        benchmark.quality_check = True
+        if benchmark.max_tokens is None:
+            benchmark.max_tokens = quality.max_tokens
+        return quality
 
     def _parse_speculative_decoding(
         self, raw: dict[str, Any] | None
