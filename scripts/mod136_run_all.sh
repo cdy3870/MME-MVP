@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# MOD-136: every single-GPU experiment, unattended, in order (~5-6 h on an L40 with Qwen3-8B).
+# MOD-136: every single-GPU experiment, unattended, in order (~6-7 h on an L40 with Qwen3-8B).
 #
 #   1. saturation  baseline at 0.5, 1, 2, 4, 8 req/s            -> rates.json (near / overloaded)
 #   2. noise       baseline x3 at the overloaded rate           -> the spread a gain must beat
 #   3. rows 1-6    one setting changed per run, overloaded rate, compared with step 2
-#   4. quality     GSM8K accuracy, bf16 vs the FP8 configs      -> may FP8 go in the combined config?
+#   4. quality     GSM8K x500, bf16 vs the FP8 configs: accuracy and same-answer agreement
+#                                                               -> may FP8 go in the combined config?
 #   5. combined    best setting per row (rows 2-6) together, at both rates, next to the baseline
 #   6. profile     kernel time: default / eager / FLASH_ATTN / FLASHINFER, near-capacity rate
 #   7. trace       per-request tracing at the overloaded rate   -> "explain the p99"

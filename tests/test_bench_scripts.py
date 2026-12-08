@@ -283,7 +283,26 @@ def test_summary_compares_with_baselines_at_the_same_rate(tmp_path):
     assert g["ttft_ms.p99"]["gain_pct"] > 0  # lower TTFT = positive gain
     assert g["tpot_ms.p99"]["beats_noise"] is False  # identical to the baselines
     assert "## Against the baseline" in text and "1.05 → 1.60 (+52%, real)" in text
+    assert results[0]["rejected_change"] == {"before": 2.0, "after": 2}
+    assert "| seqs-64 | `--max-num-seqs 64` | 2 → 2 | 1.05 → 1.60" in text  # same window: no change shown
     assert json.loads((tmp_path / "summary.json").read_text())["results"][0]["gains"]
+
+
+def test_gains_table_shows_the_change_in_rejections(tmp_path):
+    args = bench.parse_args(["--group", "row1", "--rate", "4"])
+    base = [_result(f"baseline-r{i}", "baseline", 4.0, 1.0, 9000) for i in (1, 2)]
+    for b in base:
+        b["bench"]["rejected"] = 143
+    small = _result("maxlen-8k", "maxlen-8k", 4.0, 1.4, 5000, ["--max-model-len", "8192"])
+    small["bench"]["rejected"] = 210
+    big = _result("maxlen-131k-yarn", "maxlen-131k-yarn", 4.0, 0.8, 12000, ["--max-model-len", "131072"])
+    big["bench"]["rejected"] = 45
+    text = bench.write_summary([small, big], tmp_path, args, base)
+    assert "| run | setting | rejected | goodput/s |" in text
+    assert "| 143 → 210 (+67) | 1.00 → 1.40" in text and "| 143 → 45 (-98) |" in text
+    saved = json.loads((tmp_path / "summary.json").read_text())["results"]
+    assert saved[0]["rejected_change"] == {"before": 143.0, "after": 210}
+    assert bench.rejected_change({"bench": {"rejected": 3}}, []) is None and bench._rejected_cell(None) == "–"
 
 
 def test_summary_survives_failed_runs(tmp_path):
@@ -292,6 +311,51 @@ def test_summary_survives_failed_runs(tmp_path):
                                  "rate": 2.0, "repeat": 1, "error": "vLLM server exited during startup"}],
                                tmp_path, args, [])
     assert "error: vLLM server exited during startup" in text
+
+
+def _profile_and_assess(mig="N/A", mps=None):
+    gpu = {"max_sm_clock_mhz": 2490, "power_limit_w": 300.0, "max_power_limit_w": 300.0, "persistence_mode": True,
+           "compute_mode": "Default", "mig_mode": None if mig == "N/A" else mig == "on",
+           "mig_mode_pending": None if mig == "N/A" else mig == "on", "mig_devices": None if mig == "N/A" else 0}
+    profile = {"snapshot": {"gpus": [gpu]},
+               "host": {"numa": {"nodes": [{"id": 0, "cpus": [0, 1]}, {"id": 1, "cpus": [2, 3]}]}, "mps_processes": mps}}
+    assess = {"usage": [{"sm_clock_mhz": {"mean": 2400.0, "min": 2200.0, "max": 2490.0, "p50": 2410.0}}],
+              "topology": {"gpus_by_numa_node": {"0": [0]}, "serving_cpus_outside_gpu_numa": [4242]}}
+    return profile, assess
+
+
+def test_machine_readings_records_rows_8_10_12():
+    m = bench.machine_readings(*_profile_and_assess(mps=["nvidia-cuda-mps-control"]))
+    assert m["sm_clock_mhz"] == {"mean": 2400.0, "min": 2200.0, "max": 2490.0}
+    assert m["power_limit_w"] == [300.0] and m["persistence_mode"] == [True]
+    assert m["numa_nodes"] == 2 and m["gpus_by_numa_node"] == {"0": [0]} and m["serving_pids_outside_gpu_numa"] == [4242]
+    assert m["compute_mode"] == ["Default"] and m["mps_processes"] == ["nvidia-cuda-mps-control"]
+    assert m["mig_mode"] == [None] and m["mig_devices"] == [None]
+
+
+def test_machine_readings_without_host_or_topology():
+    m = bench.machine_readings({"snapshot": {"gpus": [{}]}}, {"usage": []})
+    assert m["numa_nodes"] is None and m["mps_processes"] is None and m["gpus_by_numa_node"] is None
+    assert m["sm_clock_mhz"] == {"mean": None, "min": None, "max": None}
+
+
+def test_summary_has_machine_table(tmp_path):
+    args = bench.parse_args(["--group", "baseline"])
+    r = _result("baseline", "baseline", 2.0, 1.0, 1000)
+    profile, assess = _profile_and_assess(mig="off", mps=[])
+    r["capture"] = {"machine": bench.machine_readings(profile, assess), "gpu_util_pct": {"mean": 90.0},
+                    "memory_used_mib_max": 1, "memory_headroom_pct": 1, "power_w": {"mean": 1, "p95": 1},
+                    "sm_clock_mhz_mean": 2400.0, "throttle_fraction": None, "findings": [],
+                    "serving": {"max_num_seqs": 256, "gpu_memory_utilization": 0.9, "quantization": None,
+                                "enable_prefix_caching": True}}
+    text = bench.write_summary([r], tmp_path, args, [])
+    assert "## machine readings (rows 8, 10, 12" in text
+    row = next(line for line in text.splitlines() if line.startswith("| baseline | 2400 / 2200 / 2490"))
+    assert "| 300 / 300 | on | 2 | 0: [0] | 4242 | Default | none | off | 0 |" in row
+
+
+def test_machine_table_skips_runs_without_capture():
+    assert bench.machine_table([{"name": "x", "error": "boom"}]) == []
 
 
 # --- configs and runs -------------------------------------------------------------------------
@@ -366,7 +430,8 @@ def test_pick_combined_best_real_gain_per_row():
         _row("fp8-weights", 30, True), _row("fp8-both", 50, True),
         _row("batched-8192", 12, True),
     ]
-    q = {"baseline": {"accuracy": 0.90}, "fp8-weights": {"accuracy": 0.89}, "fp8-both": {"accuracy": 0.85}}
+    q = {"baseline": {"accuracy": 0.90}, "fp8-weights": {"accuracy": 0.89, "agree_with_baseline": 0.97},
+         "fp8-both": {"accuracy": 0.85, "agree_with_baseline": 0.96}}
     picked = bench.pick_combined(results, q)
     assert picked["picked"] == {"row3": "seqs-64", "row5": "fp8-weights", "row6": "batched-8192"}
     assert picked["flags"] == ["--max-num-seqs", "64", "--quantization", "fp8", "--max-num-batched-tokens", "8192"]
@@ -374,6 +439,20 @@ def test_pick_combined_best_real_gain_per_row():
     assert "row1" in picked["skipped"] and "row2" in picked["skipped"] and "row4" in picked["skipped"]
     # Without a quality result FP8 stays out.
     assert "row5" not in bench.pick_combined(results, None)["picked"]
+
+
+def test_quality_failure_needs_accuracy_and_agreement():
+    base = {"accuracy": 0.90}
+    assert bench.quality_failure({"accuracy": 0.89, "agree_with_baseline": 0.96}, base) is None
+    # Same accuracy, but many answers changed: agreement fails it.
+    low_agree = bench.quality_failure({"accuracy": 0.90, "agree_with_baseline": 0.91}, base)
+    assert "91.0% of questions (min 95%)" in low_agree and "accuracy" not in low_agree
+    both = bench.quality_failure({"accuracy": 0.86, "agree_with_baseline": 0.90}, base)
+    assert "4.0 points below bf16" in both and "90.0%" in both
+    assert bench.quality_failure({"accuracy": 0.90}, base) == "no agreement with bf16 measured"
+    assert bench.quality_failure(None, base) == bench.quality_failure({"accuracy": 0.9}, None) == "no quality result"
+    # Thresholds can be loosened from the command line.
+    assert bench.quality_failure({"accuracy": 0.90, "agree_with_baseline": 0.91}, base, min_agreement=0.9) is None
 
 
 # --- quality check -------------------------------------------------------------------------------
@@ -399,6 +478,31 @@ def test_quality_load_and_score(tmp_path):
     assert s["agree_with_baseline"] == pytest.approx(2 / 3)
     assert quality.score(items, base, None)["agree_with_baseline"] is None
     assert set(quality.CONFIGS) == {"baseline", "fp8-weights", "fp8-kv", "fp8-both"}
+
+
+def test_quality_verdicts_and_report(tmp_path):
+    results = {
+        "baseline": {"n": 500, "correct": 450, "accuracy": 0.90, "agree_with_baseline": None, "mean_output_tokens": 200},
+        "fp8-weights": {"n": 500, "correct": 447, "accuracy": 0.894, "agree_with_baseline": 0.97, "mean_output_tokens": 198},
+        "fp8-kv": {"n": 500, "correct": 450, "accuracy": 0.90, "agree_with_baseline": 0.92, "mean_output_tokens": 201},
+        "fp8-both": {"error": "vLLM server exited during startup"},
+    }
+    quality.add_verdicts(results)
+    assert "verdict" not in results["baseline"] and "verdict" not in results["fp8-both"]
+    assert results["fp8-weights"]["verdict"] == "pass"
+    assert results["fp8-kv"]["verdict"].startswith("fail: same answer as bf16 on 92.0%")
+    text = quality.write_report(results, tmp_path, argparse.Namespace(model="Qwen/Qwen3-8B", n=500))
+    assert "| fp8-weights |" in text and "| 97.0% | 198 | pass |" in text
+    assert "0.2 points" in text and "**and**" in text
+
+
+def test_quality_defaults_to_500_questions(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["vllm_quality_check.py"])
+    seen = {}
+    monkeypatch.setattr(quality, "load_gsm8k", lambda n: seen.setdefault("n", n) and (_ for _ in ()).throw(SystemExit))
+    with pytest.raises(SystemExit):
+        quality.main()
+    assert seen["n"] == 500
 
 
 # --- kernel profile ------------------------------------------------------------------------------

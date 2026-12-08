@@ -2,28 +2,35 @@
 
 The throughput benchmark replays random tokens, which says nothing about output quality. This
 script starts vLLM once per config (bf16 baseline, FP8 weights, FP8 KV cache, both), asks the
-same GSM8K grade-school maths questions with greedy decoding, and compares accuracy, plus how
-often each FP8 config gives the same final answer as bf16.
+same GSM8K grade-school maths questions with greedy decoding, and judges each FP8 config on two
+things against bf16:
+
+  accuracy    at most 2 points below bf16's (vllm_bench.MAX_ACCURACY_DROP)
+  agreement   the same final answer as bf16 on at least 95% of questions (vllm_bench.MIN_AGREEMENT)
+
+Accuracy alone can hide changed answers (one question newly right, another newly wrong);
+agreement catches them. A config must pass both to go into the combined config.
 
 GSM8K's test split (1,319 questions, MIT licence) is downloaded once from the openai/grade-school-math
 repository on GitHub and cached under ~/.cache/mme-bench/. --n questions are used, the first
 ones in the file, so every config sees the same set.
 
-With 100 questions one answer is one point and the sampling error is about ±3 points, so treat
-small differences as noise; raise --n for a sharper answer.
+The default is 500 questions: at ~90% accuracy the sampling error is about ±1.3 points (one
+standard error), small enough for the 2-point bar to mean something. 100 questions would put it
+at about ±3 points, wider than the bar itself.
 
 Output (--out, default bench_results/quality-<timestamp>/):
 
   <config>/server.log       vLLM's output
   <config>/answers.jsonl    question id, gold answer, model's final answer, correct, response
-  quality.json              {config: {accuracy, correct, n, agree_with_baseline, mean_output_tokens}}
-  quality.md                the same as a table
+  quality.json              {config: {accuracy, correct, n, agree_with_baseline, mean_output_tokens, verdict}}
+  quality.md                the same as a table, with each FP8 config's verdict
 
 Run with the vLLM env's Python, with the GPU to itself:
 
     conda activate vllm
-    python scripts/vllm_quality_check.py                  # baseline + the three FP8 configs, ~15 min
-    python scripts/vllm_quality_check.py --n 300 --only baseline fp8-weights
+    python scripts/vllm_quality_check.py                  # baseline + the three FP8 configs, ~1 h
+    python scripts/vllm_quality_check.py --n 100 --only baseline fp8-weights   # a quick look
 """
 
 from __future__ import annotations
@@ -97,6 +104,16 @@ def extract_answer(response: str) -> str | None:
     return normalize(numbers[-1]) if numbers else None
 
 
+def add_verdicts(results: dict[str, dict]) -> None:
+    """Set each FP8 config's verdict against bf16: "pass", or "fail: <why>"."""
+    base = results.get("baseline")
+    for name, r in results.items():
+        if name == "baseline" or "error" in r:
+            continue
+        failure = bench.quality_failure(r, base if base and "error" not in base else None)
+        r["verdict"] = f"fail: {failure}" if failure else "pass"
+
+
 def score(items: list[dict], answers: dict[int, dict], baseline: dict[int, dict] | None) -> dict:
     """Accuracy over items; agreement with the baseline's final answers when given."""
     correct = sum(answers[it["id"]]["pred"] == it["answer"] for it in items if it["id"] in answers)
@@ -160,20 +177,21 @@ def write_report(results: dict[str, dict], out_dir: Path, args: argparse.Namespa
     lines = [
         f"# FP8 quality check: {args.model}, GSM8K first {args.n} test questions",
         "",
-        "Greedy decoding, thinking off. One question = "
-        f"{100 / args.n:.1f} points; differences of a few points are within sampling error.",
+        f"Greedy decoding, thinking off. One question = {100 / args.n:.1f} points. An FP8 config passes "
+        f"when its accuracy is at most {bench.MAX_ACCURACY_DROP * 100:g} points below bf16 **and** it gives "
+        f"bf16's answer on at least {bench.MIN_AGREEMENT:.0%} of questions.",
         "",
-        "| config | flags | accuracy | correct | same answer as bf16 | mean output tokens |",
-        "|---|---|---|---|---|---|",
+        "| config | flags | accuracy | correct | same answer as bf16 | mean output tokens | verdict |",
+        "|---|---|---|---|---|---|---|",
     ]
     for name, r in results.items():
         if "error" in r:
-            lines.append(f"| {name} | `{' '.join(CONFIGS[name][1])}` | error: {r['error'][:100]} | | | |")
+            lines.append(f"| {name} | `{' '.join(CONFIGS[name][1])}` | error: {r['error'][:100]} | | | | |")
             continue
-        agree = "–" if r["agree_with_baseline"] is None else f"{r['agree_with_baseline']:.0%}"
+        agree = "–" if r["agree_with_baseline"] is None else f"{r['agree_with_baseline']:.1%}"
         lines.append(
             f"| {name} | `{' '.join(CONFIGS[name][1]) or '(baseline flags)'}` | {r['accuracy']:.1%} | "
-            f"{r['correct']}/{r['n']} | {agree} | {r['mean_output_tokens']:.0f} |"
+            f"{r['correct']}/{r['n']} | {agree} | {r['mean_output_tokens']:.0f} | {r.get('verdict') or '–'} |"
         )
     text = "\n".join(lines) + "\n"
     (out_dir / "quality.md").write_text(text)
@@ -184,7 +202,7 @@ def main() -> None:
     sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", nargs="+", choices=list(CONFIGS), help="Configs to run (default: all; baseline is needed for agreement).")
-    parser.add_argument("--n", type=int, default=100, help="Questions per config.")
+    parser.add_argument("--n", type=int, default=500, help="Questions per config (default 500).")
     parser.add_argument("--model", default="Qwen/Qwen3-8B")
     parser.add_argument("--concurrency", type=int, default=32)
     parser.add_argument("--max-tokens", type=int, default=1024)
@@ -231,6 +249,7 @@ def main() -> None:
                                     "correct": a.get("pred") == it["answer"], "response": a.get("response")}) + "\n")
         results[name] = score(items, answers, answers_by.get("baseline") if name != "baseline" else None)
         results[name]["elapsed_s"] = time.monotonic() - t0
+        add_verdicts(results)
         print(f"  accuracy {results[name]['accuracy']:.1%}")
         write_report(results, out_dir, args)
     print()

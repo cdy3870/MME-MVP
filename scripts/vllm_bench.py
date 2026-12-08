@@ -553,6 +553,36 @@ def capture_summary(profile: dict, assess: dict) -> dict:
         "findings": [{"kind": f["kind"], "severity": f["severity"], "message": f["message"]} for f in assess.get("findings", [])],
         "missing": assess.get("missing", []),
         "idle_warning": profile.get("idle_warning") is not None,
+        "machine": machine_readings(profile, assess),
+    }
+
+
+def machine_readings(profile: dict, assess: dict) -> dict:
+    """Rows 8, 10 and 12 change the machine (clocks, NUMA, MPS or MIG); MOD-136 records them
+    without changing them. One reading per GPU where it is per GPU; None = not collected."""
+    gpus = (profile.get("snapshot") or {}).get("gpus") or []
+    host = profile.get("host") or {}
+    topo = assess.get("topology") or {}
+    numa = host.get("numa")
+    usage = assess["usage"][0] if assess.get("usage") else {}
+    clock = usage.get("sm_clock_mhz") or {}
+    return {
+        # row 8: clocks and power
+        "sm_clock_mhz": {"mean": clock.get("mean"), "min": clock.get("min"), "max": clock.get("max")},
+        "max_sm_clock_mhz": [g.get("max_sm_clock_mhz") for g in gpus],
+        "power_limit_w": [g.get("power_limit_w") for g in gpus],
+        "max_power_limit_w": [g.get("max_power_limit_w") for g in gpus],
+        "persistence_mode": [g.get("persistence_mode") for g in gpus],
+        # row 10: NUMA
+        "numa_nodes": len(numa["nodes"]) if numa else None,
+        "gpus_by_numa_node": topo.get("gpus_by_numa_node"),
+        "serving_pids_outside_gpu_numa": topo.get("serving_cpus_outside_gpu_numa"),
+        # row 12: MPS and MIG
+        "compute_mode": [g.get("compute_mode") for g in gpus],
+        "mps_processes": host.get("mps_processes"),
+        "mig_mode": [g.get("mig_mode") for g in gpus],
+        "mig_mode_pending": [g.get("mig_mode_pending") for g in gpus],
+        "mig_devices": [g.get("mig_devices") for g in gpus],
     }
 
 
@@ -589,6 +619,24 @@ def compare(value, baselines: list, higher_is_better: bool) -> dict | None:
 def baseline_results(results: list[dict], references: list[dict], rate: float) -> list[dict]:
     pool = [*results, *references]
     return [r for r in pool if r.get("config") == "baseline" and r.get("bench") and abs(r.get("rate", -1) - rate) < 1e-9]
+
+
+def rejected_change(result: dict, baselines: list[dict]) -> dict | None:
+    """Rejected requests, baseline (mean of its runs) vs this run. Not a gain: the count is set by
+    the traffic and the context window, so it doesn't vary between runs and has no noise. It goes
+    next to the gains because a run that rejects more does less work, which flatters them."""
+    after = dig(result.get("bench"), "rejected")
+    before = [b for b in (dig(x["bench"], "rejected") for x in baselines) if b is not None]
+    if after is None or not before:
+        return None
+    return {"before": float(np.mean(before)), "after": after}
+
+
+def _rejected_cell(c: dict | None) -> str:
+    if not c:
+        return "–"
+    diff = c["after"] - c["before"]
+    return f"{c['before']:.0f} → {c['after']:.0f}" + (f" ({diff:+.0f})" if round(diff) else "")
 
 
 def gains(result: dict, baselines: list[dict]) -> dict:
@@ -632,10 +680,35 @@ def group_of(config: str) -> str | None:
     return next((g for g, configs in GROUPS.items() if g != "quick" and config in configs), None)
 
 
-def pick_combined(results: list[dict], quality: dict | None = None, max_accuracy_drop: float = 0.02) -> dict:
+# Row 5's quality bar (vllm_quality_check.py): an FP8 config must pass both.
+MAX_ACCURACY_DROP = 0.02  # GSM8K accuracy at most 2 points below bf16
+MIN_AGREEMENT = 0.95  # the same final answer as bf16 on at least 95% of questions
+
+
+def quality_failure(q: dict | None, base: dict | None, max_accuracy_drop: float = MAX_ACCURACY_DROP,
+                    min_agreement: float = MIN_AGREEMENT) -> str | None:
+    """Why an FP8 config fails the quality bar against bf16, or None when it passes. Accuracy
+    alone misses answers that changed without changing the score; agreement catches those."""
+    if not q or not base or q.get("accuracy") is None or base.get("accuracy") is None:
+        return "no quality result"
+    reasons = []
+    drop = base["accuracy"] - q["accuracy"]
+    if drop > max_accuracy_drop:
+        reasons.append(f"accuracy {drop * 100:.1f} points below bf16 (max {max_accuracy_drop * 100:g})")
+    agree = q.get("agree_with_baseline")
+    if agree is None:
+        reasons.append("no agreement with bf16 measured")
+    elif agree < min_agreement:
+        reasons.append(f"same answer as bf16 on {agree:.1%} of questions (min {min_agreement:.0%})")
+    return "; ".join(reasons) or None
+
+
+def pick_combined(results: list[dict], quality: dict | None = None, max_accuracy_drop: float = MAX_ACCURACY_DROP,
+                  min_agreement: float = MIN_AGREEMENT) -> dict:
     """Best config per row (rows 2-6): the largest goodput gain that beats the noise. Row 1 (the
     context window) decides which requests are served at all, so it is a product choice and left
-    at the baseline. FP8 configs need a quality result within max_accuracy_drop of bf16."""
+    at the baseline. FP8 configs must pass quality_failure: accuracy within max_accuracy_drop of
+    bf16 and the same answer as bf16 on at least min_agreement of the questions."""
     picked: dict[str, str] = {}
     skipped: dict[str, str] = {}
     flags: list[str] = []
@@ -652,14 +725,10 @@ def pick_combined(results: list[dict], quality: dict | None = None, max_accuracy
             if not g or not g["beats_noise"] or (g["gain_pct"] or 0) <= 0:
                 continue
             if group == "row5":
-                q = (quality or {}).get(r["config"])
-                base = (quality or {}).get("baseline")
-                if not q or not base:
-                    skipped[r["config"]] = "no quality result"
-                    continue
-                drop = base["accuracy"] - q["accuracy"]
-                if drop > max_accuracy_drop:
-                    skipped[r["config"]] = f"accuracy {drop * 100:.1f} points below bf16"
+                failure = quality_failure((quality or {}).get(r["config"]), (quality or {}).get("baseline"),
+                                          max_accuracy_drop, min_agreement)
+                if failure:
+                    skipped[r["config"]] = failure
                     continue
             if best is None or g["gain_pct"] > best[1]:
                 best = (r, g["gain_pct"])
@@ -694,7 +763,9 @@ def _gain_cell(g: dict | None, fmt: str) -> str:
 def write_summary(results: list[dict], out_dir: Path, args: argparse.Namespace, references: list[dict]) -> str:
     for r in results:
         if r.get("bench") and r.get("config") != "baseline":
-            r["gains"] = gains(r, baseline_results(results, references, r["rate"]))
+            base = baseline_results(results, references, r["rate"])
+            r["gains"] = gains(r, base)
+            r["rejected_change"] = rejected_change(r, base)
     (out_dir / "summary.json").write_text(json.dumps({"args": vars(args), "results": results}, indent=2, default=str))
 
     mod136 = is_mod136(args.group)
@@ -752,15 +823,18 @@ def write_summary(results: list[dict], out_dir: Path, args: argparse.Namespace, 
             "## Against the baseline",
             "",
             "Before = mean of the baseline runs at the same rate. Gain is positive when better. "
-            "\"real\" = larger than the spread between baselines, \"noise\" = within it (needs 2+ baselines).",
+            "\"real\" = larger than the spread between baselines, \"noise\" = within it (needs 2+ baselines). "
+            "Rejected is the change in requests refused (longer than the window): a run that rejects more does "
+            "less work, so its other numbers can look better for that reason alone.",
             "",
-            "| run | setting | goodput/s | TTFT p99 (ms) | TPOT p99 (ms) | token gap p99 (ms) |",
-            "|---|---|---|---|---|---|",
+            "| run | setting | rejected | goodput/s | TTFT p99 (ms) | TPOT p99 (ms) | token gap p99 (ms) |",
+            "|---|---|---|---|---|---|---|",
         ]
         fmts = {"goodput_req_per_s": "{:.2f}", "ttft_ms.p99": "{:.0f}", "tpot_ms.p99": "{:.1f}", "max_gap_ms.p99": "{:.0f}"}
         for r in compared:
             cells = " | ".join(_gain_cell(r["gains"][k], fmts[k]) for k, _, _ in GAIN_METRICS)
-            lines.append(f"| {r['name']} | `{' '.join(r['flags']) or '(baseline flags)'}` | {cells} |")
+            lines.append(f"| {r['name']} | `{' '.join(r['flags']) or '(baseline flags)'}` | "
+                         f"{_rejected_cell(r.get('rejected_change'))} | {cells} |")
 
     lines += [
         "",
@@ -782,9 +856,54 @@ def write_summary(results: list[dict], out_dir: Path, args: argparse.Namespace, 
             f"{_f(c['memory_headroom_pct'], '{:.1f}')}% | {_f(c['power_w']['mean'])} / {_f(c['power_w']['p95'])} | "
             f"{_f(c['sm_clock_mhz_mean'])} | {_pct_of(c['throttle_fraction'])} | {flags_seen} | {findings} |"
         )
+    lines += machine_table(results)
     text = "\n".join(lines) + "\n"
     (out_dir / "summary.md").write_text(text)
     return text
+
+
+def _per_gpu(values: list | None, fmt=str) -> str:
+    """One cell for a per-GPU list: "–" when empty or all None, one value when all agree."""
+    shown = ["–" if v is None else fmt(v) for v in values or []]
+    if not shown or all(v == "–" for v in shown):
+        return "–"
+    return shown[0] if len(set(shown)) == 1 else " / ".join(shown)
+
+
+def _on_off(v) -> str:
+    return "on" if v else "off"
+
+
+def machine_table(results: list[dict]) -> list[str]:
+    """Rows 8, 10 and 12, read but not changed, for every run with a profile."""
+    rows = [(r["name"], r["capture"]["machine"]) for r in results if (r.get("capture") or {}).get("machine")]
+    if not rows:
+        return []
+    lines = [
+        "",
+        "## machine readings (rows 8, 10, 12: recorded, not changed)",
+        "",
+        "| run | SM clock mean / min / max (MHz) | max SM clock | power limit / max (W) | persistence | "
+        "NUMA nodes | GPUs by NUMA node | serving PIDs off the GPU's node | compute mode | MPS | MIG (pending) | MIG instances |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for name, m in rows:
+        clk = m["sm_clock_mhz"]
+        by_node = m["gpus_by_numa_node"]
+        off_node = m["serving_pids_outside_gpu_numa"]
+        mps = m["mps_processes"]
+        mig = _per_gpu(m["mig_mode"], _on_off)
+        pending = _per_gpu(m["mig_mode_pending"], _on_off)
+        lines.append(
+            f"| {name} | {_f(clk['mean'])} / {_f(clk['min'])} / {_f(clk['max'])} | {_per_gpu(m['max_sm_clock_mhz'])} | "
+            f"{_per_gpu(m['power_limit_w'], '{:g}'.format)} / {_per_gpu(m['max_power_limit_w'], '{:g}'.format)} | "
+            f"{_per_gpu(m['persistence_mode'], _on_off)} | {_f(m['numa_nodes'])} | "
+            f"{'; '.join(f'{k}: {v}' for k, v in by_node.items()) if by_node else '–'} | "
+            f"{(', '.join(map(str, off_node)) or 'none') if off_node is not None else '–'} | "
+            f"{_per_gpu(m['compute_mode'])} | {('none' if mps == [] else ', '.join(mps)) if mps is not None else '–'} | "
+            f"{mig}{f' ({pending})' if pending != mig else ''} | {_per_gpu(m['mig_devices'])} |"
+        )
+    return lines
 
 
 # --- main ----------------------------------------------------------------------------------------
@@ -855,8 +974,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     tools.add_argument("--pick-combined", type=Path, nargs="+", metavar="SUMMARY",
                        help="From row summaries, print the best setting per row and their combined flags.")
     tools.add_argument("--quality", type=Path, help="With --pick-combined: quality.json from vllm_quality_check.py.")
-    tools.add_argument("--max-accuracy-drop", type=float, default=0.02,
-                       help="With --pick-combined: largest accuracy drop vs bf16 an FP8 config may have (default 0.02).")
+    tools.add_argument("--max-accuracy-drop", type=float, default=MAX_ACCURACY_DROP,
+                       help=f"With --pick-combined: largest accuracy drop vs bf16 an FP8 config may have (default {MAX_ACCURACY_DROP}).")
+    tools.add_argument("--min-agreement", type=float, default=MIN_AGREEMENT,
+                       help=f"With --pick-combined: smallest share of questions where an FP8 config must give bf16's answer (default {MIN_AGREEMENT}).")
     args = parser.parse_args(argv)
     if abs(sum(args.mix) - 1) > 1e-6:
         parser.error("--mix must sum to 1.")
@@ -879,7 +1000,8 @@ def main() -> None:
         return
     if args.pick_combined:
         quality = json.loads(args.quality.read_text()) if args.quality and args.quality.exists() else None
-        print(json.dumps(pick_combined(load_references(args.pick_combined), quality, args.max_accuracy_drop), indent=2))
+        print(json.dumps(pick_combined(load_references(args.pick_combined), quality, args.max_accuracy_drop,
+                                         args.min_agreement), indent=2))
         return
     runs = build_runs(args)
     references = load_references(args.reference)
