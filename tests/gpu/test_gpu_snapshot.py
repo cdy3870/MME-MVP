@@ -18,6 +18,12 @@ QUERY_XML = """<?xml version="1.0" ?>
     <uuid>GPU-aaaa</uuid>
     <minor_number>0</minor_number>
     <persistence_mode>Enabled</persistence_mode>
+    <compute_mode>Exclusive_Process</compute_mode>
+    <mig_mode><current_mig>Enabled</current_mig><pending_mig>Disabled</pending_mig></mig_mode>
+    <mig_devices>
+      <mig_device><index>0</index></mig_device>
+      <mig_device><index>1</index></mig_device>
+    </mig_devices>
     <fb_memory_usage><total>81559 MiB</total></fb_memory_usage>
     <pci><pci_gpu_link_info>
       <pcie_gen><max_link_gen>5</max_link_gen></pcie_gen>
@@ -31,6 +37,9 @@ QUERY_XML = """<?xml version="1.0" ?>
     <uuid>GPU-bbbb</uuid>
     <minor_number>1</minor_number>
     <persistence_mode>Disabled</persistence_mode>
+    <compute_mode>Default</compute_mode>
+    <mig_mode><current_mig>N/A</current_mig><pending_mig>N/A</pending_mig></mig_mode>
+    <mig_devices>None</mig_devices>
     <fb_memory_usage><total>81559 MiB</total></fb_memory_usage>
     <gpu_power_readings><current_power_limit>N/A</current_power_limit></gpu_power_readings>
   </gpu>
@@ -64,6 +73,17 @@ def test_parse_query_xml_reads_persistence_mode():
     assert [g.persistence_mode for g in gpus] == [True, False]
     na = QUERY_XML.replace("<persistence_mode>Enabled</persistence_mode>", "<persistence_mode>N/A</persistence_mode>")
     assert parse_query_xml(na)[2][0].persistence_mode is None
+
+
+def test_parse_query_xml_reads_compute_and_mig_mode():
+    _, _, gpus = parse_query_xml(QUERY_XML)
+    assert [g.compute_mode for g in gpus] == ["Exclusive_Process", "Default"]
+    assert (gpus[0].mig_mode, gpus[0].mig_mode_pending, gpus[0].mig_devices) == (True, False, 2)
+    # No MIG on this GPU ("N/A"): unknown, not "off with zero instances".
+    assert (gpus[1].mig_mode, gpus[1].mig_mode_pending, gpus[1].mig_devices) == (None, None, None)
+    off = QUERY_XML.replace("<current_mig>Enabled</current_mig>", "<current_mig>Disabled</current_mig>").replace(
+        "<mig_device><index>0</index></mig_device>", "").replace("<mig_device><index>1</index></mig_device>", "")
+    assert (parse_query_xml(off)[2][0].mig_mode, parse_query_xml(off)[2][0].mig_devices) == (False, 0)
 
 
 def test_parse_query_xml_maps_na_and_missing_to_none():

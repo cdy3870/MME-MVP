@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from migration_eval.gpu.cpu_samples import parse_mpstat_json, parse_pidstat
-from migration_eval.gpu.host import parse_ibstat, parse_lscpu_json, parse_numactl_hardware
+from migration_eval.gpu.host import find_mps_processes, parse_ibstat, parse_lscpu_json, parse_numactl_hardware
 from migration_eval.gpu.snapshot import parse_nvlink_status
 
 
@@ -160,3 +160,35 @@ def test_parse_pidstat_keeps_gpu_processes_and_redacts():
     assert samples[0].uses_gpu and samples[0].cpu == 3
     assert "sk-secret" not in samples[0].command
 
+
+
+def _fake_proc(root, processes: dict[str, tuple[bytes, str]]):
+    """processes: pid -> (cmdline, comm), written the way /proc lays them out."""
+    for pid, (cmdline, comm) in processes.items():
+        d = root / pid
+        d.mkdir()
+        (d / "cmdline").write_bytes(cmdline)
+        (d / "comm").write_text(comm + "\n")
+    (root / "self").mkdir()  # not a PID: ignored
+    return str(root)
+
+
+def test_find_mps_processes(tmp_path):
+    proc = _fake_proc(tmp_path, {
+        "1": (b"/sbin/init\0splash\0", "systemd"),
+        "812": (b"nvidia-cuda-mps-control\0-d\0", "nvidia-cuda-mps"),
+        "813": (b"/usr/bin/nvidia-cuda-mps-server\0", "nvidia-cuda-mps"),
+        "900": (b"python\0-m\0vllm.entrypoints.openai.api_server\0", "python"),
+    })
+    assert find_mps_processes(proc) == ["nvidia-cuda-mps-control", "nvidia-cuda-mps-server"]
+
+
+def test_find_mps_processes_none_running_and_no_proc(tmp_path):
+    assert find_mps_processes(_fake_proc(tmp_path, {"1": (b"/sbin/init\0", "systemd")})) == []
+    assert find_mps_processes(str(tmp_path / "missing")) is None
+
+
+def test_find_mps_processes_falls_back_to_comm(tmp_path):
+    # A kernel thread or unreadable cmdline is empty; comm is cut to 15 characters.
+    proc = _fake_proc(tmp_path, {"812": (b"", "nvidia-cuda-mps")})
+    assert find_mps_processes(proc) == ["nvidia-cuda-mps-control"]
