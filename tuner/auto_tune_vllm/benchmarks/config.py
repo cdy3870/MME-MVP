@@ -61,6 +61,11 @@ class BenchmarkConfig:
     # MME (MOD-136): set from the study's `quality` block. Keeps every request's prompt and
     # answer (no sampling), sends temperature 0, and caps answers at max_tokens.
     quality_check: bool = False
+    # MME (MOD-137): benchmark_type "replay" (benchmarks/replay.py): the partner's recorded
+    # requests from `migration-eval gpu size --replay-sample`, sent at their logged pace / speed.
+    replay_workload: Optional[str] = None
+    replay_speed: float = 1.0
+    replay_grace_seconds: float = 30.0
     max_tokens: Optional[int] = None
 
     # Multimodal / advanced data pipeline (benchmark_type: guidellm_multimodal)
@@ -105,6 +110,11 @@ class BenchmarkConfig:
             )
         if self.max_tokens is not None and self.max_tokens <= 0:
             raise ValueError(f"benchmark.max_tokens must be > 0; got {self.max_tokens}")
+        if self.benchmark_type == "replay":  # MME (MOD-137)
+            if not self.replay_workload:
+                raise ValueError("benchmark_type replay needs benchmark.replay_workload")
+            if self.replay_speed <= 0 or self.replay_grace_seconds < 0:
+                raise ValueError("benchmark.replay_speed must be > 0 and replay_grace_seconds >= 0")
         if self.sample_requests < 0:
             raise ValueError(
                 f"benchmark.sample_requests must be >= 0; got {self.sample_requests}"
@@ -198,4 +208,4 @@ class BenchmarkConfig:
     @property
     def use_synthetic_data(self) -> bool:
         """Whether to use synthetic data instead of a dataset."""
-        return self.dataset is None
+        return self.dataset is None and self.replay_workload is None  # MME: a replay is real text

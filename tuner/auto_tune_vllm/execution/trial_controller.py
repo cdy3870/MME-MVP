@@ -547,6 +547,10 @@ class BaseTrialController(TrialController):
             return GuideLLMMultimodalBenchmark()
         if benchmark_type == "guidellm_trace_replay":
             return GuideLLMTraceReplayBenchmark()
+        if benchmark_type == "replay":  # MME (MOD-137): the partner's recorded traffic
+            from ..benchmarks.replay import ReplayBenchmark
+
+            return ReplayBenchmark()
         else:
             # Import custom provider by name
             # This enables extensibility for custom benchmarks
