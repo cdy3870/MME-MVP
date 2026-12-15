@@ -423,6 +423,94 @@ def gpu_report_command(
         typer.echo(f"Wrote {out}")
 
 
+@gpu_app.command("size")
+def gpu_size_command(
+    records_path: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True, help="Recorder logs (v0 JSONL)."),
+    component: str = typer.Option(..., "--component", "-c", help="The component to size."),
+    model_config: Path = typer.Option(..., "--model-config", exists=True, dir_okay=False, help="The target model's config.json."),
+    model_name: str = typer.Option(..., "--model", help="The target model, e.g. Qwen/Qwen3-8B."),
+    parameters_b: float = typer.Option(..., "--parameters-b", help="The model's parameter count, in billions."),
+    bytes_per_parameter: float = typer.Option(2.0, "--bytes-per-parameter", help="2 for BF16, 1 for FP8 weights."),
+    report_path: Path | None = typer.Option(None, "--report", exists=True, dir_okay=False, help="report.json from `migration-eval run`: the incumbent's latency and cost."),
+    cache_dir: Path | None = typer.Option(None, "--cache-dir", exists=True, file_okay=False, help="The run's result cache, for the target model's own token counts."),
+    target_provider: str | None = typer.Option(None, "--target-provider", help="The provider the run called the target model on (with --cache-dir)."),
+    tokenizer_name: str | None = typer.Option(None, "--tokenizer", help="Hugging Face id or path of the target's tokenizer (needs `transformers`)."),
+    gpu_profile_path: Path | None = typer.Option(None, "--gpu-profile", exists=True, dir_okay=False, help="gpu_profile.json: size on the partner's own GPUs."),
+    prices_path: Path = typer.Option(DEFAULT_PRICES_PATH, "--prices", exists=True, dir_okay=False, help="GPU price list (GPU-10)."),
+    max_monthly_cost: float | None = typer.Option(None, "--max-monthly-cost", help="Leave out GPU setups costing more per month (USD)."),
+    latency_slack: float = typer.Option(1.0, "--latency-slack", help="The study's p95 latency limit is the incumbent's times this."),
+    replay_sample: int = typer.Option(0, "--replay-sample", help="Also write workload.jsonl: this many recorded requests for the tuner's replay benchmark (partner data)."),
+    replay_speed: float | None = typer.Option(None, "--replay-speed", help="Logged gaps divided by this. Default: the sample's span fits in 5 minutes."),
+    out: Path = typer.Option(Path("serving_plan"), "--out", "-o", help="Directory for sizing.json, context.json, study_inputs.yaml, plan.md (and workload.jsonl)."),
+) -> None:
+    """Size a self-hosted vLLM deployment for a component and write the tuner's inputs (MOD-137).
+
+    Reads the recorded traffic, the target model's config and the GPU prices; with --report,
+    the incumbent's latency becomes the study's limit and its cost the comparison. Writes
+    estimates only: `auto-tune-vllm optimize` with study_inputs.yaml merged into a study
+    config measures them.
+    """
+    import json as _json
+
+    import yaml as _yaml
+
+    from migration_eval.cache import ResultCache
+    from migration_eval.gpu.sizing import ModelFacts, Targets, counts_from_cache, load_tokenizer, plan_markdown, plan_study
+    from migration_eval.models.report import Report
+
+    if (cache_dir is None) != (target_provider is None):
+        raise typer.BadParameter("pass both or neither", param_hint="--cache-dir/--target-provider")
+    try:
+        loaded = load_records(records_path)
+        prices = load_prices(prices_path)
+        profile = read_profile(gpu_profile_path) if gpu_profile_path is not None else None
+    except FileRejected as rejected:
+        _reject(rejected)
+    records = records_for_component(loaded, component)
+    if not records:
+        typer.echo(f"No records for component {component!r}.", err=True)
+        raise typer.Exit(1)
+    model = ModelFacts.from_hf_config(
+        model_name, _json.loads(model_config.read_text()), parameters_b, bytes_per_parameter
+    )
+    report = Report.model_validate_json(report_path.read_text()) if report_path is not None else None
+    run_counts = (
+        counts_from_cache(records, ResultCache(cache_dir), target_provider, model_name)
+        if cache_dir is not None else None
+    )  # fmt: skip
+    try:
+        tokenizer = load_tokenizer(tokenizer_name) if tokenizer_name else None
+        plan = plan_study(
+            records, component, model, prices,
+            tokenizer=tokenizer, run_counts=run_counts, report=report, gpu_profile=profile,
+            targets=Targets(max_monthly_cost_usd=max_monthly_cost), latency_slack=latency_slack,
+            context_path=str((out / "context.json").resolve()),
+            replay_sample=replay_sample, replay_speed=replay_speed,
+            workload_path=str((out / "workload.jsonl").resolve()),
+        )  # fmt: skip
+    except (RuntimeError, ValueError) as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(1)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "sizing.json").write_text(plan.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    (out / "context.json").write_text(_json.dumps(plan.context, indent=2) + "\n", encoding="utf-8")
+    (out / "study_inputs.yaml").write_text(
+        "# Merge into a tuner study config (tuner/examples/). From `migration-eval gpu size`.\n"
+        + _yaml.safe_dump(plan.study_inputs, sort_keys=False),
+        encoding="utf-8",
+    )
+    (out / "plan.md").write_text(plan_markdown(plan), encoding="utf-8")
+    if plan.workload is not None:
+        # Partner data: readable by the owner only, like the result cache.
+        workload_file = out / "workload.jsonl"
+        with open(os.open(workload_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            for item in plan.workload.items:
+                f.write(_json.dumps(item, ensure_ascii=False) + "\n")
+        typer.echo(f"Wrote {workload_file}: {len(plan.workload.items)} requests at speed {plan.workload.speed:g} (partner data: don't commit it)")
+    typer.echo(plan_markdown(plan))
+    typer.echo(f"Wrote {out}/: sizing.json, context.json, study_inputs.yaml, plan.md")
+
+
 @app.command("run")
 def run_command(
     records: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True, help="v0 JSONL file."),

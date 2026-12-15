@@ -64,8 +64,9 @@ _FLOAT_FIELDS = {"gpu_memory_utilization"}
 class ServingSettings(BaseModel):
     engine: str  # "vllm", or what the partner typed: "sglang", "tgi", "triton", ...
     # vllm-process: launch flags read from `ps`; vllm-metrics: a --vllm-url server `ps` can't see,
-    # filled from what it reports (GPU-14, `vllm_metrics.settings_from_metrics`); asked: GPU-4's questions.
-    source: Literal["vllm-process", "vllm-metrics", "asked"]
+    # filled from what it reports (GPU-14, `vllm_metrics.settings_from_metrics`); asked: GPU-4's questions;
+    # sized: recommended by static sizing (MOD-137, `sizing.size_serving`).
+    source: Literal["vllm-process", "vllm-metrics", "asked", "sized"]
     version: str | None = None
     pid: int | None = None
     command_line: str | None = None  # redacted
