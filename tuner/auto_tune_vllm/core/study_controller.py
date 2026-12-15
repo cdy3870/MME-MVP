@@ -8,6 +8,7 @@ starting points already in the study are not run again.
 
 from __future__ import annotations
 
+import copy
 import logging
 import time
 
@@ -35,6 +36,8 @@ from .parameters import EnvironmentParameter, ListParameter, RangeParameter
 from .speculative import MIN_VLLM_VERSION, vllm_version_at_least
 from .starting_points import enqueue_starting_points
 from . import confirmation
+# MME (MOD-137): diagnosis-driven rule trials (diagnosis/planner.py).
+from ..diagnosis.planner import RULE, RULE_PARENT, RULE_VERDICT, FROZEN, Planner, noise_from_baselines
 from .storage.postgres_utils import (
     create_database_if_not_exists,
     verify_database_connection,
@@ -563,7 +566,13 @@ class StudyController:
             if starting_points:
                 enqueue_starting_points(self.study, starting_points, self.config.parameters)
 
+            self._start_rule_phase()  # MME (MOD-137)
+
             while self.completed_trials < total_trials:
+                # MME (MOD-137): rule phase over and no search wanted: stop here.
+                if self._stop_after_rules() and not self.active_trials:
+                    logger.info("Rule phase over and diagnosis.then_search is off: stopping")
+                    break
                 # Submit new trials up to concurrency limit
                 self._submit_available_trials(
                     remaining_trials=total_trials
@@ -681,6 +690,17 @@ class StudyController:
     ):
         """Submit new trials up to limits."""
         while remaining_trials > 0 and len(self.active_trials) < max_concurrent_trials:
+            # MME (MOD-137): in the rule phase, one rule trial at a time, proposed from the
+            # verdict of the last one.
+            if getattr(self, "planner", None) is not None and not self.rule_phase_over:
+                if self.rule_trial is not None:
+                    return
+                queued = self.study.get_trials(deepcopy=False, states=(TrialState.WAITING,))
+                # Queued trials (starting points) go first; propose once the queue is empty.
+                if not queued and not self._enqueue_rule_trial():
+                    return
+            if self._stop_after_rules():
+                return
             trial = self.study.ask()
 
             # Check if these exact parameters have already been tried and failed
@@ -726,6 +746,8 @@ class StudyController:
             try:
                 job_handle = self.backend.submit_trial(trial_config)
                 self.active_trials[trial_config.trial_id] = job_handle
+                if RULE in trial.user_attrs:  # MME (MOD-137): wait for its verdict
+                    self.rule_trial = trial.number
 
                 logger.info(
                     "Submitted trial %d with parameters: %s", trial.number, trial.params
@@ -781,6 +803,10 @@ class StudyController:
                     else:
                         logger.error(f"Trial {trial_id} failed: {result.error_message}")
 
+                    # MME (MOD-137): the rule trial is judged (in _report_*): propose the next
+                    if result.trial_number == getattr(self, "rule_trial", None):
+                        self.rule_trial = None
+
                     if result.trial_number in self.trial_objects:
                         del self.trial_objects[result.trial_number]
 
@@ -800,6 +826,102 @@ class StudyController:
                 logger.error(f"Failed to report trial {trial_id} to Optuna: {e}")
 
         return optimization_completed_count
+
+    # --- MME (MOD-137): rule phase -------------------------------------------------------
+
+    def _start_rule_phase(self) -> None:
+        """Build the planner when diagnosis is on (after the baselines: their spread is the
+        noise judge() measures changes against)."""
+        self.planner = None
+        self.rule_trial = None
+        self.rule_phase_over = True
+        diagnosis = getattr(self.config, "diagnosis", None)
+        if diagnosis is None or not diagnosis.enabled:
+            return
+        noise = noise_from_baselines(self.study)
+        self.planner = Planner(
+            diagnosis.loaded,
+            self.config.parameters,
+            facts=diagnosis.facts,
+            noise=noise,
+            maximize=self.study.directions[0] == optuna.study.StudyDirection.MAXIMIZE,
+        )
+        self.rule_phase_over = False
+        logger.info(
+            "Rule phase: up to %d rule trials (%d rules); noise from %s",
+            diagnosis.max_rule_trials, len(diagnosis.loaded.rules),
+            "the baseline repeats" if noise else "the 5% default (fewer than two baselines)",
+        )
+
+    def _rule_trials_used(self) -> int:
+        return sum(1 for t in self.study.get_trials(deepcopy=False) if RULE in t.user_attrs)
+
+    def _enqueue_rule_trial(self) -> bool:
+        """Enqueue the next rule trial; False when there is nothing to submit right now
+        (a starting point still running, or the rule phase just ended without a search)."""
+        busy = bool(self.active_trials)
+        if self._rule_trials_used() < self.config.diagnosis.max_rule_trials:
+            proposal = self.planner.propose(self.study)
+            if proposal is not None:
+                self.study.enqueue_trial(proposal.params, user_attrs=proposal.user_attrs())
+                logger.info(
+                    "Rule %s from trial %d: %s (predicted gain %s)",
+                    proposal.rule.id, proposal.parent_trial, proposal.change.describe(),
+                    "unknown" if proposal.gain is None else f"{proposal.gain:.0%}",
+                )
+                return True
+            if busy:
+                return False  # no incumbent yet: starting points queued or running
+        self._end_rule_phase()
+        return self.config.diagnosis.then_search
+
+    def _end_rule_phase(self) -> None:
+        """Hand over to the sampler, with frozen settings fixed (or stop: then_search off)."""
+        self.rule_phase_over = True
+        frozen = self.study.user_attrs.get(FROZEN) or {}
+        if self.config.diagnosis.then_search and frozen:
+            self.study.sampler = optuna.samplers.PartialFixedSampler(frozen, self.study.sampler)
+        logger.info(
+            "Rule phase over after %d rule trials; %s%s",
+            self._rule_trials_used(),
+            "the sampler takes over" if self.config.diagnosis.then_search else "stopping",
+            f", with {frozen} fixed" if frozen and self.config.diagnosis.then_search else "",
+        )
+
+    def _stop_after_rules(self) -> bool:
+        return (
+            getattr(self, "planner", None) is not None
+            and self.rule_phase_over
+            and not self.config.diagnosis.then_search
+        )
+
+    def _judge_rule_trial(self, trial: optuna.Trial, values) -> None:
+        """Judge a finished rule trial against its parent and store the verdict on it.
+
+        Called just before the trial is told: Optuna doesn't change a finished trial's user
+        attributes. The child is judged on a snapshot completed with its values.
+        """
+        if getattr(self, "planner", None) is None or RULE not in trial.user_attrs:
+            return
+        # A copy: in-memory storage hands out the stored trial itself.
+        child = copy.deepcopy(self.study._storage.get_trial(trial._trial_id))
+        child.state = TrialState.COMPLETE
+        child.values = list(values) if values is not None else None
+        parent = self.study.trials[trial.user_attrs[RULE_PARENT]]
+        rule = self.planner.rulebook.get(trial.user_attrs[RULE])
+        if rule is None:
+            logger.warning("Trial %d: rule %r is no longer in the rulebook", trial.number, trial.user_attrs[RULE])
+            return
+        verdict = self.planner.judge(parent, child, rule)
+        trial.set_user_attr(
+            RULE_VERDICT,
+            {"kept": verdict.kept, "reasons": verdict.reasons, "moved": {k: list(v) for k, v in verdict.moved.items()}},
+        )
+        logger.info(
+            "Rule %s (%s) on trial %d: %s",
+            rule.id, trial.user_attrs.get("rule_change"), trial.number,
+            "kept" if verdict.kept else "reverted: " + "; ".join(verdict.reasons),
+        )
 
     # --- MME (MOD-136): confirmation reruns ------------------------------------------------
 
@@ -883,6 +1005,7 @@ class StudyController:
             )
             values.update(self._check_quality(trial, result))
             report_constraints(trial, values)
+            self._judge_rule_trial(trial, result.objective_values)  # MME (MOD-137)
         else:
             logger.warning(
                 "Trial %s not in cache; reporting without constraints", trial_number
@@ -997,9 +1120,11 @@ class StudyController:
             for t in self.study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
             if "failure_reason" not in t.user_attrs
         ]
+        stand_in = failure_stand_in_values(completed, directions)
+        self._judge_rule_trial(trial, stand_in)  # MME (MOD-137)
         self.study.tell(
             trial=trial_number,
-            values=failure_stand_in_values(completed, directions),
+            values=stand_in,
             state=TrialState.COMPLETE,
         )
 
