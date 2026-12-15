@@ -29,6 +29,9 @@ from .quality import QualityConfig, parse_quality
 # MME (MOD-136): confirmation reruns after the search (core/confirmation.py).
 from .confirmation import ConfirmationConfig, parse_confirmation
 
+# MME (MOD-137): diagnosis-driven tuning (diagnosis/).
+from ..diagnosis.config import DiagnosisConfig, parse_diagnosis
+
 from ..benchmarks.config import BenchmarkConfig
 from .parameters import (
     BooleanParameter,
@@ -137,6 +140,22 @@ DIAGNOSTIC_VLLM_METRICS: dict[str, set[str]] = {
     "num_requests_running": {"max", "mean"},
     "prefix_cache_hits_total": {"max"},
     "prefix_cache_queries_total": {"max"},
+    # MOD-137: where a request's time goes. Histograms; their _sum and _count are scraped
+    # like counters (change over the window), so the mean is sum / count.
+    "request_queue_time_seconds_sum": {"max"},
+    "request_queue_time_seconds_count": {"max"},
+    "request_prefill_time_seconds_sum": {"max"},
+    "request_prefill_time_seconds_count": {"max"},
+    "request_decode_time_seconds_sum": {"max"},
+    "request_decode_time_seconds_count": {"max"},
+}
+
+# MME (MOD-137): numeric labels of vLLM's configuration info metrics, scraped with the
+# diagnostics: vLLM's own KV cache capacity for the trial's settings.
+DIAGNOSTIC_VLLM_INFO: dict[str, tuple[str, ...]] = {
+    "cache_config_info": (
+        "kv_cache_size_tokens", "kv_cache_max_concurrency", "num_gpu_blocks", "block_size",
+    ),
 }
 
 VLLM_LOG_METRIC_STATS = (
@@ -512,6 +531,7 @@ class StudyConfig:
     starting_points: List[StartingPoint] = field(default_factory=list)  # MME
     quality: QualityConfig = field(default_factory=QualityConfig)  # MME
     confirmation: ConfirmationConfig = field(default_factory=ConfirmationConfig)  # MME
+    diagnosis: DiagnosisConfig = field(default_factory=DiagnosisConfig)  # MME (MOD-137)
 
     @classmethod
     def from_file(
@@ -853,6 +873,7 @@ class ConfigValidator:
             starting_points=parse_starting_points(raw_config.get("starting_points")),
             quality=self._parse_quality(raw_config.get("quality"), benchmark, speculative_decoding),
             confirmation=parse_confirmation(raw_config.get("confirmation")),
+            diagnosis=parse_diagnosis(raw_config.get("diagnosis")),
         )
 
     @staticmethod

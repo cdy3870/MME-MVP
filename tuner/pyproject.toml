@@ -90,6 +90,10 @@ auto-tune-vllm = "auto_tune_vllm.cli:main"
 where = ["."]
 include = ["auto_tune_vllm*"]
 
+[tool.setuptools.package-data]
+# MME (MOD-137): the default rulebook.
+"auto_tune_vllm.diagnosis" = ["rulebook.yaml"]
+
 [tool.ruff]
 line-length = 88
 target-version = "py310"

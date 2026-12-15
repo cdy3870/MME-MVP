@@ -908,11 +908,13 @@ class BaseTrialController(TrialController):
 
         required = optimization_config.resolve_required_vllm_metrics()
         scraping = self._get_metrics_scraping_config(trial_config)
+        info_labels = None
         if getattr(scraping, "diagnostics", False):  # MME: always-on diagnostic metrics
-            from ..core.config import DIAGNOSTIC_VLLM_METRICS
+            from ..core.config import DIAGNOSTIC_VLLM_INFO, DIAGNOSTIC_VLLM_METRICS
 
             for name, stats in DIAGNOSTIC_VLLM_METRICS.items():
                 required.setdefault(name, set()).update(stats)
+            info_labels = DIAGNOSTIC_VLLM_INFO
         if not required:
             return
 
@@ -923,6 +925,7 @@ class BaseTrialController(TrialController):
             interval_seconds=scraping.scrape_interval_seconds,
             benchmark_config=trial_config.benchmark_config,
             align_with_benchmark_window=scraping.align_with_benchmark_window,
+            info_labels=info_labels,
             custom_logger=controller_logger,
         )
         self.vllm_metrics_collector.start()

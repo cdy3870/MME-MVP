@@ -135,3 +135,38 @@ def test_stop_and_collect_skips_missing_in_window_samples(monkeypatch):
 
     results = collector.stop_and_collect()
     assert results == {}
+
+
+HISTOGRAM_FIXTURE = """
+# HELP vllm:request_queue_time_seconds Histogram of time spent in WAITING phase.
+# TYPE vllm:request_queue_time_seconds histogram
+vllm:request_queue_time_seconds_bucket{le="0.3",model_name="m"} 3.0
+vllm:request_queue_time_seconds_bucket{le="+Inf",model_name="m"} 4.0
+vllm:request_queue_time_seconds_count{model_name="m"} 4.0
+vllm:request_queue_time_seconds_sum{model_name="m"} 1.5
+"""
+
+
+def test_histogram_sum_and_count_are_scraped_like_counters(monkeypatch):
+    """MME (MOD-137): the change in _sum and _count over the window, so sum / count is the
+    mean queue time of the requests in the window."""
+    required = {"request_queue_time_seconds_sum": {"max"}, "request_queue_time_seconds_count": {"max"}}
+    parsed = parse_required_metrics(HISTOGRAM_FIXTURE, required)
+    assert parsed["request_queue_time_seconds_sum"] == (1.5, "histogram")
+
+    collector = VLLMMetricsCollector(
+        metrics_url="http://localhost:8000/metrics",
+        required=required,
+        interval_seconds=1.0,
+        benchmark_config=BenchmarkConfig(model="m", max_seconds=100),
+        align_with_benchmark_window=False,
+    )
+    collector._started_at = 0.0
+    collector._samples = {
+        "request_queue_time_seconds_sum": [(1.0, 1.5, "histogram"), (3.0, 9.5, "histogram")],
+        "request_queue_time_seconds_count": [(1.0, 4.0, "histogram"), (3.0, 44.0, "histogram")],
+    }
+    monkeypatch.setattr("auto_tune_vllm.metrics_scraping.vllm_metrics.time.monotonic", lambda: 3.0)
+    results = collector.stop_and_collect()
+    assert results["vllm_request_queue_time_seconds_sum_max"] == 8.0
+    assert results["vllm_request_queue_time_seconds_count_max"] == 40.0

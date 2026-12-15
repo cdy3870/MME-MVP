@@ -140,6 +140,27 @@ def parse_required_metrics(
     return parsed
 
 
+def parse_info_labels(text: str, wanted: dict[str, tuple[str, ...]]) -> dict[str, float]:
+    """Numeric labels of info metrics, keyed ``vllm_<label>`` (MME, MOD-137).
+
+    vLLM reports its configuration as gauges whose value is 1 and whose labels hold the
+    settings, e.g. ``vllm:cache_config_info{kv_cache_size_tokens="153856",...} 1.0``. Labels
+    that aren't numbers ("None") are left out.
+    """
+    out: dict[str, float] = {}
+    for family in text_string_to_metric_families(text):
+        labels_wanted = wanted.get(strip_prometheus_namespace(family.name))
+        if not labels_wanted:
+            continue
+        for sample in family.samples:
+            for label in labels_wanted:
+                try:
+                    out[f"vllm_{label}"] = float(sample.labels[label])
+                except (KeyError, ValueError):
+                    continue
+    return out
+
+
 class VLLMMetricsCollector:
     """Scrape vLLM ``/metrics`` during a benchmark and aggregate requested stats."""
 
@@ -151,6 +172,7 @@ class VLLMMetricsCollector:
         benchmark_config: BenchmarkConfig,
         align_with_benchmark_window: bool = True,
         custom_logger: logging.Logger | None = None,
+        info_labels: dict[str, tuple[str, ...]] | None = None,  # MME (MOD-137)
     ):
         self.metrics_url = metrics_url
         self.required = required
@@ -162,6 +184,8 @@ class VLLMMetricsCollector:
         self._samples: dict[str, list[tuple[float, float, str]]] = {
             name: [] for name in required
         }
+        self.info_labels = info_labels or {}
+        self._info: dict[str, float] = {}  # latest numeric info labels (MME, MOD-137)
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._started_at: float | None = None
@@ -231,7 +255,10 @@ class VLLMMetricsCollector:
 
             for stat in stats_requested:
                 key = f"vllm_{metric_name}_{stat}"
-                if metric_type == "counter":
+                # MME (MOD-137): a histogram's _sum/_count only grow, like a counter.
+                if metric_type == "counter" or (
+                    metric_type == "histogram" and metric_name.endswith(("_sum", "_count"))
+                ):
                     aggregated = aggregate_counter_stat(values, stat, window_duration)
                     if aggregated is None:
                         self._logger.warning(
@@ -245,6 +272,7 @@ class VLLMMetricsCollector:
                 else:
                     results[key] = compute_stat(values, stat)
 
+        results.update(self._info)  # MME (MOD-137): the configuration vLLM reported last
         return results
 
     def _scrape_loop(self) -> None:
@@ -292,3 +320,9 @@ class VLLMMetricsCollector:
 
         for metric_name, (value, metric_type) in parsed.items():
             self._samples[metric_name].append((timestamp, value, metric_type))
+
+        if self.info_labels:  # MME (MOD-137)
+            try:
+                self._info.update(parse_info_labels(response.text, self.info_labels))
+            except Exception as exc:
+                self._logger.warning("vLLM info labels parse failed: %s", exc)
