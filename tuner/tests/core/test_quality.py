@@ -295,3 +295,17 @@ def test_reference_reloads_after_resume(tmp_path):
     resumed = StudyController(backend=None, study=controller.study, config=controller.config)
     trial = _report(resumed, _write(tmp_path, "t", reference))
     assert trial.user_attrs["quality_token_agreement"] == 1.0
+
+
+def test_compare_tokens_judges_only_the_start_of_each_answer():
+    """MME (MOD-137): answers that agree for 3 words, then drift (as batching makes them)."""
+    from auto_tune_vllm.core.quality import QualityConfig, compare
+
+    reference = {"a": "the answer is 42 because of x", "b": "yes it is"}
+    candidate = {"a": "the answer is 42 since y said so", "b": "yes it is"}
+    whole = compare(reference, candidate)
+    assert whole.exact_match == 0.5 and whole.token_agreement < 0.9
+    head = compare(reference, candidate, compare_tokens=4)
+    assert head.exact_match == 1.0 and head.token_agreement == 1.0
+    with pytest.raises(ValueError):
+        QualityConfig(compare_tokens=0)

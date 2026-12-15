@@ -59,6 +59,10 @@ class QualityConfig:
     noise_margin: float = 0.02  # how far below the noise floor still counts as noise
     expected_min_agreement: float = 0.98  # flag (not reject) settings that shouldn't diverge
     max_tokens: Optional[int] = 256  # cap greedy answers so trials stay comparable and short
+    # MME (MOD-137): compare only each answer's first N words. Under heavy batching identical
+    # settings drift apart after a few dozen tokens (the A6000 smoke run's baselines agreed on
+    # 54% over 256 tokens), which hides what FP8 or speculative decoding change. None: all.
+    compare_tokens: Optional[int] = None
     answer_changing: dict[str, list[Any]] = field(
         default_factory=lambda: {k: list(v) for k, v in DEFAULT_ANSWER_CHANGING.items()}
     )
@@ -74,6 +78,8 @@ class QualityConfig:
             raise ValueError("quality.min_pairs must be at least 1")
         if self.max_tokens is not None and self.max_tokens < 1:
             raise ValueError("quality.max_tokens must be positive or null")
+        if self.compare_tokens is not None and self.compare_tokens < 1:
+            raise ValueError("quality.compare_tokens must be positive or null")
 
     def changes_answers(self, parameters: Mapping[str, Any]) -> bool:
         """True if the trial uses a setting that can change answers (e.g. FP8)."""
@@ -157,8 +163,8 @@ class Agreement:
     token_agreement: Optional[float]
 
 
-def _prefix_agreement(a: str, b: str) -> float:
-    ta, tb = a.split(), b.split()
+def _prefix_agreement(a: str, b: str, limit: Optional[int] = None) -> float:
+    ta, tb = a.split()[:limit], b.split()[:limit]
     longest = max(len(ta), len(tb))
     if longest == 0:
         return 1.0
@@ -170,13 +176,23 @@ def _prefix_agreement(a: str, b: str) -> float:
     return common / longest
 
 
-def compare(reference: Mapping[str, str], candidate: Mapping[str, str]) -> Agreement:
-    """Agreement on the prompts both answered."""
+def compare(
+    reference: Mapping[str, str], candidate: Mapping[str, str], compare_tokens: Optional[int] = None
+) -> Agreement:
+    """Agreement on the prompts both answered; on each answer's first ``compare_tokens``
+    words when set (exact match too)."""
     shared = [k for k in candidate if k in reference]
     if not shared:
         return Agreement(0, None, None)
-    exact = sum(reference[k] == candidate[k] for k in shared) / len(shared)
-    tokens = sum(_prefix_agreement(reference[k], candidate[k]) for k in shared) / len(shared)
+
+    def head(text: str) -> list[str]:
+        return text.split()[:compare_tokens]
+
+    if compare_tokens is None:
+        exact = sum(reference[k] == candidate[k] for k in shared) / len(shared)
+    else:
+        exact = sum(head(reference[k]) == head(candidate[k]) for k in shared) / len(shared)
+    tokens = sum(_prefix_agreement(reference[k], candidate[k], compare_tokens) for k in shared) / len(shared)
     return Agreement(len(shared), exact, tokens)
 
 

@@ -1041,7 +1041,7 @@ class StudyController:
                 self.study.set_user_attr("quality_reference_file", path)
                 trial.set_user_attr("quality_reference", True)
                 return {}
-            agreement = quality_check.compare(self._reference_answers, answers)
+            agreement = quality_check.compare(self._reference_answers, answers, getattr(config, "compare_tokens", None))  # MME (MOD-137)
             self._set_quality_attrs(trial, agreement)
             if agreement.token_agreement is not None and agreement.pairs >= config.min_pairs:
                 floor = agreement.token_agreement
@@ -1053,7 +1053,7 @@ class StudyController:
         if reference is None:
             trial.set_user_attr("quality_unchecked", "no baseline answers to compare with")
             return {}
-        agreement = quality_check.compare(reference, answers)
+        agreement = quality_check.compare(reference, answers, getattr(config, "compare_tokens", None))  # MME (MOD-137)
         needed = quality_check.threshold(config, self._load_noise_floor())
         self._set_quality_attrs(trial, agreement)
         trial.set_user_attr("quality_threshold", round(needed, 4))
