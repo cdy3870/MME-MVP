@@ -141,3 +141,23 @@ def test_take_snapshot_survives_topo_command_failing():
 def test_take_snapshot_fails_on_bad_xml():
     with pytest.raises(NvidiaSmiError, match="-q -x"):
         take_snapshot(lambda args: "not xml")
+
+
+def test_compute_capability_is_read_when_the_driver_reports_it():
+    from migration_eval.gpu.snapshot import COMPUTE_CAP_ARGS, parse_compute_caps
+
+    assert parse_compute_caps("0, 8.9\n1, 8.9\n") == {0: 8.9, 1: 8.9}
+    assert parse_compute_caps("0, [N/A]\ngarbage\n") == {}
+
+    def run(args):
+        return "0, 9.0\n1, 8.0\n" if tuple(args) == COMPUTE_CAP_ARGS else QUERY_XML
+
+    snap = take_snapshot(run)
+    assert [g.compute_capability for g in snap.gpus] == [9.0, 8.0]
+
+
+def test_compute_capability_query_is_read_only():
+    from migration_eval.gpu.commands import check_read_only
+    from migration_eval.gpu.snapshot import COMPUTE_CAP_ARGS
+
+    check_read_only(["nvidia-smi", *COMPUTE_CAP_ARGS])

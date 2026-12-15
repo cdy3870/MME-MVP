@@ -25,6 +25,7 @@ from migration_eval.gpu.nvidia_smi import NvidiaSmiError, Runner
 XML_ARGS = ("-q", "-x")
 TOPO_ARGS = ("topo", "-m")
 NVLINK_ARGS = ("nvlink", "-s")
+COMPUTE_CAP_ARGS = ("--query-gpu=index,compute_cap", "--format=csv,noheader")
 
 
 class GpuInfo(BaseModel):
@@ -52,6 +53,10 @@ class GpuInfo(BaseModel):
     mig_mode: bool | None = None
     mig_mode_pending: bool | None = None
     mig_devices: int | None = None  # MIG instances listed; None when the GPU has no MIG
+    # CUDA compute capability, e.g. 8.9 (Ada), 9.0 (Hopper). Decides which kernels and number
+    # formats run natively: FP8 needs 8.9+. From `--query-gpu=index,compute_cap`; None when the
+    # driver doesn't report it (older than 510).
+    compute_capability: float | None = None
 
 
 class Topology(BaseModel):
@@ -276,6 +281,21 @@ _NVLINK_LINK = re.compile(r"^\s*Link (\d+):\s*(.*)$")
 # --- all of them -------------------------------------------------------------------------------
 
 
+def parse_compute_caps(text: str) -> dict[int, float]:
+    """`--query-gpu=index,compute_cap --format=csv,noheader` -> {index: 8.9}. Lines that
+    don't parse (an old driver's "[N/A]", or anything else) are skipped."""
+    caps: dict[int, float] = {}
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) != 2:
+            continue
+        try:
+            caps[int(parts[0])] = float(parts[1])
+        except ValueError:
+            continue
+    return caps
+
+
 def take_snapshot(run: Runner) -> Snapshot:
     """Run both commands and parse them.
 
@@ -306,6 +326,12 @@ def take_snapshot(run: Runner) -> Snapshot:
         nvlink: dict[int, list[NvLink]] | None = parse_nvlink_status(raw_nvlink)
     except ValueError:
         nvlink = None
+
+    try:
+        caps = parse_compute_caps(run(COMPUTE_CAP_ARGS))
+    except NvidiaSmiError:
+        caps = {}
+    gpus = [g.model_copy(update={"compute_capability": caps.get(g.index)}) for g in gpus]
 
     return Snapshot(
         driver_version=driver_version,
