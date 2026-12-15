@@ -468,7 +468,7 @@ def _write_results_table(controller: StudyController) -> None:
     storage_file = getattr(controller.config, "storage_file", None)
     out_dir = Path(storage_file).parent if storage_file else Path(".")
     try:
-        path = results_table.write(controller.study, out_dir)
+        path = results_table.write(controller.study, out_dir, controller.config)
         console.print(f"[green]Results table: {path}[/green]")
     except Exception as e:  # a report problem must not hide the study's results
         console.print(f"[yellow]Could not write the results table: {e}[/yellow]")

@@ -298,6 +298,13 @@ def _study_section(config: Any) -> str:
     return f"<table class='compare'><tbody>{body}</tbody></table>"
 
 
+def _trail_sections(study: optuna.Study, rows: list[rt.Row], config: Any) -> str:
+    """MME (MOD-137): the incumbent, decision trail, rule scorecard and findings."""
+    from .decision_trail import html_sections, load_context
+
+    return html_sections(study, rows, load_context(config))
+
+
 def render(study: optuna.Study, config: Any = None) -> str:
     rows = rt.build_rows(study)
     counts = rt.counts(study)
@@ -342,6 +349,7 @@ def render(study: optuna.Study, config: Any = None) -> str:
 {_comparison_table(rows)}
 {_settings_table(rows)}
 {_confirmation_section(summary)}
+{_trail_sections(study, rows, config)}
 
 <h2>Trials</h2>
 <div class="chart"><h3>Trade-off: throughput against p95 latency</h3><div id="c-tradeoff"></div>

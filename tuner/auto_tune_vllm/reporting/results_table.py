@@ -272,7 +272,27 @@ def _fmt(value: Optional[float], spec: str) -> str:
     return spec.format(value)
 
 
-def to_markdown(study: optuna.Study, rows: list[Row]) -> str:
+def machine_readings_markdown(study: optuna.Study, rows: list[Row]) -> list[str]:
+    """Rows 8, 10 and 12, recorded not changed: one line per row of the table that has them."""
+    trials = {t.number: t for t in study.get_trials(deepcopy=False)}
+    lines = []
+    for r in rows:
+        m = trials[r.trial].user_attrs.get("machine_readings") if r.trial in trials else None
+        if not m:
+            continue
+        lines.append(
+            f"| {r.label} | {m.get('max_sm_clock_mhz')} | {m.get('power_limit_w')} | {m.get('persistence_mode')} "
+            f"| {m.get('numa_nodes')} | {m.get('serving_pids_outside_gpu_numa')} | {m.get('compute_mode')} "
+            f"| {m.get('mps_processes')} | {m.get('mig_mode')} |"
+        )
+    if not lines:
+        return []
+    return ["", "## Machine readings (rows 8, 10, 12: recorded, not changed)", "",
+            "| row | max SM clock | power limit (W) | persistence | NUMA nodes | serving PIDs off the GPU's node "
+            "| compute mode | MPS | MIG |", "|---|---|---|---|---|---|---|---|---|", *lines]  # fmt: skip
+
+
+def to_markdown(study: optuna.Study, rows: list[Row], context: Optional[dict[str, Any]] = None) -> str:
     c = counts(study)
     lines = [
         f"# Results: {study.study_name}",
@@ -308,12 +328,24 @@ def to_markdown(study: optuna.Study, rows: list[Row]) -> str:
             f"`{k}={'default' if v is None else v}`" for k, v in sorted(r.params.items())
         ) or "vLLM defaults"
         lines.append(f"* **{r.label}** (trial {r.trial}): {settings}")
+    # MME (MOD-137): the incumbent, the decision trail, scorecard and findings
+    from .decision_trail import markdown as trail_markdown
+
+    lines += trail_markdown(study, rows, context)
+    lines += machine_readings_markdown(study, rows)
     lines += ["", "✗ = infeasible (failed, or broke a constraint): never chosen as best."]
     return "\n".join(lines) + "\n"
 
 
 def to_json(study: optuna.Study, rows: list[Row]) -> dict[str, Any]:
+    from .decision_trail import scorecard, trail
+
+    trail_rows = trail(study)
     return {
+        "decision_trail": [r.__dict__ for r in trail_rows],
+        "rule_scorecard": scorecard(trail_rows),
+        "findings": study.user_attrs.get("diagnosis_findings") or [],
+        "frozen": study.user_attrs.get("diagnosis_frozen") or {},
         "study": study.study_name,
         "counts": counts(study),
         "noise_floor": study.user_attrs.get("quality_noise_floor"),
@@ -326,12 +358,14 @@ def to_json(study: optuna.Study, rows: list[Row]) -> dict[str, Any]:
     }
 
 
-def write(study: optuna.Study, out_dir: Path) -> Path:
+def write(study: optuna.Study, out_dir: Path, config: Any = None) -> Path:
+    from .decision_trail import load_context
+
     out_dir.mkdir(parents=True, exist_ok=True)
     rows = build_rows(study)
     (out_dir / "results.json").write_text(json.dumps(to_json(study, rows), indent=2, default=str))
     path = out_dir / "results.md"
-    path.write_text(to_markdown(study, rows))
+    path.write_text(to_markdown(study, rows, load_context(config)))
     return path
 
 
@@ -348,7 +382,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     storage, _ = get_storage(config)
     study = optuna.load_study(study_name=config.study_name, storage=storage)
     out = args.out or (Path(config.storage_file).parent if config.storage_file else Path("."))
-    print(f"Wrote {write(study, out)}")
+    print(f"Wrote {write(study, out, config)}")
 
 
 if __name__ == "__main__":

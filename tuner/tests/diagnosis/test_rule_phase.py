@@ -1,0 +1,155 @@
+"""MME (MOD-137): the rule phase inside StudyController, end to end on a simulated GPU."""
+
+from __future__ import annotations
+
+import json
+
+import optuna
+import yaml
+
+from auto_tune_vllm.core.config import StudyConfig
+from auto_tune_vllm.core.study_controller import StudyController
+from auto_tune_vllm.core.trial import TrialResult
+
+optuna.logging.set_verbosity(optuna.logging.WARNING)
+
+PEAK = 100  # requests the traffic would keep in flight
+TOKENS_PER_REQUEST = 500  # what a request really holds in KV cache
+
+
+class SimulatedGpu:
+    """Runs a 'trial' instantly. KV capacity grows with gpu_memory_utilization; demand with
+    max_num_seqs (up to the traffic's peak). Too little capacity preempts; too few seqs queue."""
+
+    def __init__(self):
+        self.submitted = []
+
+    def shutdown(self):
+        pass
+
+    def cleanup_all_trials(self):
+        pass
+
+    def submit_trial(self, trial_config):
+        self.submitted.append(trial_config)
+        return trial_config
+
+    def poll_trials(self, handles):
+        results = []
+        for tc in handles:
+            p = tc.parameters
+            seqs = p.get("max_num_seqs") or 256
+            mem = p.get("gpu_memory_utilization") or 0.9
+            capacity = max((mem - 0.85) * 1_000_000, 1000.0)  # a sliver of cache at 0.85
+            running = min(seqs, PEAK)
+            demand = running * TOKENS_PER_REQUEST
+            preemptions = max(0.0, demand - 0.95 * capacity) / TOKENS_PER_REQUEST
+            tok_s = 10.0 * running - 20.0 * preemptions
+            metrics = {
+                "output_tokens_per_second_mean": tok_s,
+                "request_latency_p95": 5.0 + 0.1 * preemptions,
+                "time_to_first_token_ms_p95": 300.0,
+                "vllm_kv_cache_usage_perc_max": min(1.0, demand / capacity),
+                "vllm_num_preemptions_total_max": preemptions,
+                "vllm_num_requests_waiting_max": float(max(0, PEAK - seqs)),
+                "vllm_num_requests_running_max": float(running),
+                "vllm_kv_cache_size_tokens": capacity,
+            }
+            results.append(TrialResult(
+                trial_id=tc.trial_id, trial_number=tc.trial_number, trial_type=tc.trial_type,
+                objective_values=[tok_s], detailed_metrics=metrics,
+            ))  # fmt: skip
+        return results, []
+
+
+def _config(tmp_path, then_search=True, max_rule_trials=10):
+    context = tmp_path / "context.json"
+    context.write_text(json.dumps({"version": 1, "facts": {
+        "gpu_memory_gib": 48, "gpu_count": 1, "kv_bytes_per_token": 147456,
+        "prompt_tokens_p50": 100, "output_tokens_p50": 200, "peak_concurrency": PEAK,
+    }}))  # fmt: skip
+    raw = {
+        "study": {"name": "rules", "storage_file": str(tmp_path / "study.db")},
+        "optimization": {
+            "objective": {"metric": "output_tokens_per_second_mean", "direction": "maximize"},
+            "sampler": "tpe", "n_trials": 8,  # upstream counts the 2 baselines too
+        },
+        "benchmark": {"model": "m", "dataset": "hf://x/y", "max_seconds": 10},
+        "parameters": {
+            "max_num_seqs": {"options": [32, 64, 128, 256]},
+            "gpu_memory_utilization": {"min": 0.85, "max": 0.95, "step": 0.01},
+        },
+        "baseline": {"enabled": True, "repeats": 2},
+        "starting_points": [{"name": "sized", "parameters": {"max_num_seqs": 64, "gpu_memory_utilization": 0.9}}],
+        "diagnosis": {"enabled": True, "context": str(context), "max_rule_trials": max_rule_trials, "then_search": then_search},
+    }  # fmt: skip
+    path = tmp_path / "study.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    return StudyConfig.from_file(str(path))
+
+
+def _run(tmp_path, **kwargs):
+    config = _config(tmp_path, **kwargs)
+    controller = StudyController(backend=SimulatedGpu(), study=optuna.create_study(direction="maximize"), config=config)
+    controller.run_optimization(max_concurrent_trials=1, poll_interval=0)
+    return controller.study
+
+
+def test_rules_climb_then_the_sampler_takes_over_with_frozen_settings(tmp_path):
+    study = _run(tmp_path)
+    rule_trials = [t for t in study.trials if "rule" in t.user_attrs]
+    trail = [(t.user_attrs["rule"], t.user_attrs["rule_change"], t.user_attrs["rule_verdict"]["kept"]) for t in rule_trials]
+    # 1. 64 seqs queue 36 requests with room in the cache: raise max_num_seqs (kept: queue gone, faster).
+    # 2. 128 seqs fill the 50k-token cache and preempt: raise the memory budget by 2 steps (kept).
+    assert trail == [
+        ("queue-with-room", "raise max_num_seqs", True),
+        ("kv-pressure", "raise gpu_memory_utilization", True),
+    ]
+    assert rule_trials[1].params == {"max_num_seqs": 128, "gpu_memory_utilization": 0.92}
+    assert rule_trials[1].user_attrs["rule_parent"] == rule_trials[0].number
+    # 3. At 0.92 the cache holds twice the peak: the memory budget is frozen, the rules are done.
+    assert study.user_attrs["diagnosis_frozen"] == {"gpu_memory_utilization": 0.92}
+    # The sampler fills the rest of the 8 (2 baselines, 1 start, 2 rules: 3 left), with the frozen setting fixed.
+    searched = [t for t in study.trials if not t.user_attrs.get("is_baseline") and "rule" not in t.user_attrs
+                and "starting_point" not in t.user_attrs and "confirmation_of" not in t.user_attrs]  # fmt: skip
+    assert len(searched) == 3
+    assert all(t.params["gpu_memory_utilization"] == 0.92 for t in searched)
+
+
+def test_without_a_search_the_study_stops_after_the_rules(tmp_path):
+    study = _run(tmp_path, then_search=False)
+    kinds = [("baseline" if t.user_attrs.get("is_baseline") else "rule" if "rule" in t.user_attrs else "start")
+             for t in study.trials]  # fmt: skip
+    assert kinds == ["baseline", "baseline", "start", "rule", "rule"]
+
+
+def test_the_rule_budget_is_respected(tmp_path):
+    study = _run(tmp_path, max_rule_trials=1)
+    assert sum("rule" in t.user_attrs for t in study.trials) == 1
+    assert "diagnosis_frozen" not in study.user_attrs  # the phase ended before reaching the freeze
+
+
+def test_reports_show_the_trail_scorecard_findings_and_today(tmp_path):
+    from auto_tune_vllm.reporting import html_report, results_table
+
+    config = _config(tmp_path)
+    context = json.loads(open(config.diagnosis.context).read())
+    context["incumbent"] = {"provider": "openai", "model": "gpt-4o", "latency_p95_s": 2.1, "target_verdict": "safe_to_swap"}
+    context["sizing"] = {"gpu": "L40 48GB", "count": 1, "monthly_cost": {"low": 584, "high": 876},
+                         "incumbent_monthly_cost": {"low": 1500, "high": 1500}}  # fmt: skip
+    open(config.diagnosis.context, "w").write(json.dumps(context))
+    controller = StudyController(backend=SimulatedGpu(), study=optuna.create_study(direction="maximize"), config=config)
+    controller.run_optimization(max_concurrent_trials=1, poll_interval=0)
+
+    md = results_table.write(controller.study, tmp_path / "out", config).read_text()
+    assert "## Decision trail" in md and "## Rule scorecard" in md
+    assert "| queue-with-room | 1 | 1 | 0 | 0 |" in md
+    assert "waiting_max 36 → 0" in md
+    assert "**gpu_memory_utilization** frozen at 0.92" in md
+    assert "## Against today: openai/gpt-4o" in md and "2.10 s" in md and "$584–876 on 1 x L40 48GB" in md
+    results = json.loads((tmp_path / "out" / "results.json").read_text())
+    assert [r["rule"] for r in results["decision_trail"]] == ["queue-with-room", "kv-pressure"]
+    assert results["frozen"] == {"gpu_memory_utilization": 0.92}
+
+    page = html_report.render(controller.study, config)
+    assert "<h2>Decision trail</h2>" in page and "Rule scorecard" in page and "Against today" in page
