@@ -1,0 +1,97 @@
+# MOD-137: diagnosis-driven tuning of one partner component on the partner's own traffic.
+#
+# 1. Size it and build the inputs (main package, from the repo root):
+#
+#   migration-eval gpu size records.jsonl -c support-bot \
+#       --model Qwen/Qwen3-8B --model-config qwen3-8b/config.json --parameters-b 8.2 \
+#       --report report.json --replay-sample 500 --out serving_plan
+#
+#    serving_plan/ then holds sizing.json and plan.md (the estimate, for people),
+#    context.json (facts for the rules, and the incumbent), study_inputs.yaml (the blocks
+#    below, filled in) and workload.jsonl (the sampled requests: partner data, never commit).
+#
+# 2. Copy study_inputs.yaml's blocks over the ones marked FROM study_inputs.yaml, then run on
+#    one of our GPU machines (vLLM in its own env, as for MOD-136):
+#
+#   export AUTO_TUNE_VLLM_PYTHON=$HOME/miniconda3/envs/vllm/bin/python
+#   auto-tune-vllm optimize --config tuner/examples/mme_mod137_partner_study.yaml --max-concurrent-trials 1
+#
+# 3. results.md / report.html next to the study database: the comparison with today, the
+#    decision trail, the rule scorecard and findings, and the confirmed gains.
+
+study:
+  name: mod137_partner_component
+  storage_file: ./optuna_studies/mod137_partner_component/study.db
+
+optimization:
+  objective:
+    metric: output_tokens_per_second_mean
+    direction: maximize
+  sampler: tpe
+  n_trials: 20  # includes the 2 baseline runs
+  n_startup_trials: 3
+  result_constraints:  # FROM study_inputs.yaml: p95 no worse than the incumbent's
+    - {metric: request_latency_p95, max: 2.1, name: latency_p95_vs_incumbent}
+  log_metrics: [request_latency_p95, time_to_first_token_ms_p95, inter_token_latency_ms_p99]
+
+benchmark:  # FROM study_inputs.yaml
+  benchmark_type: replay
+  model: Qwen/Qwen3-8B
+  replay_workload: serving_plan/workload.jsonl
+  replay_speed: 4.0
+  max_seconds: 300
+  replay_grace_seconds: 30
+
+static_environment_variables:
+  VLLM_STARTUP_TIMEOUT: "900"
+
+static_parameters:
+  dtype: bfloat16
+  enable_request_id_headers: true
+
+parameters:
+  max_model_len: {options: [4096, 8192, 16384, 40960]}
+  gpu_memory_utilization: {min: 0.85, max: 0.95, step: 0.01}
+  max_num_seqs: {options: [32, 64, 128, 256, 512]}
+  max_num_batched_tokens: {options: [2048, 4096, 8192, 16384]}
+  enable_prefix_caching: {options: [null, false]}
+  kv_cache_dtype: {options: [auto, fp8]}
+
+baseline:
+  repeats: 2  # the spread between them is the noise every rule's verdict is judged against
+
+starting_points:  # FROM study_inputs.yaml: the static sizing (and "current" with a GPU profile)
+  - name: sized
+    parameters:
+      max_model_len: 8192
+      max_num_seqs: 128
+      gpu_memory_utilization: 0.9
+      dtype: bfloat16
+
+diagnosis:  # FROM study_inputs.yaml
+  enabled: true
+  context: serving_plan/context.json
+  max_rule_trials: 10   # ticket decision 1: rules until none fire or this many, then the search
+  then_search: true
+
+quality:
+  enabled: true
+  min_agreement: 0.9
+  max_tokens: 256
+  compare_tokens: 64  # batching makes long greedy answers drift; judge their start
+
+confirmation:
+  enabled: true
+  repeats: 3
+
+metrics_scraping:
+  vllm:
+    scrape_interval_seconds: 2
+    diagnostics: true
+  gpu_capture:
+    enabled: true
+    interval_seconds: 1
+
+logging:
+  file_path: ./auto-tune-vllm-logs/mod137_partner_component
+  log_level: INFO

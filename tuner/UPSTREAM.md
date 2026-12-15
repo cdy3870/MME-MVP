@@ -63,3 +63,18 @@ and this list records what changed.
 | `auto_tune_vllm/benchmarks/providers.py` | Fix: `hf://` datasets loaded with `split=train`; without a split GuideLLM 0.7 got a `DatasetDict` and failed every benchmark. |
 | `auto_tune_vllm/core/study_controller.py` | On resume, baseline runs and starting points already in the study are skipped (they also hold the quality reference). |
 | `tests/core/test_starting_points.py`, `tests/core/test_study_controller_baseline_behavior.py` | Resume test; `get_trials` on the study stub. |
+| `auto_tune_vllm/diagnosis/` | New (MOD-137). Diagnosis-driven tuning: rulebook format and loader with `if` guards, `gain` predictions and `steps` (`rules.py`), the expression language (`conditions.py`), symptoms derived from trial metrics (`symptoms.py`), facts about the model, GPUs and traffic from a context file (`facts.py`), the planner (`planner.py`: diagnosis, `apply_change`, incumbent, gain-ranked `propose`, `judge` against the baseline repeats' noise), the `diagnosis` config block (`config.py`) and the starting rulebook (`rulebook.yaml`). |
+| `auto_tune_vllm/benchmarks/replay.py`, `_replay_runner.py` | New (MOD-137). `benchmark_type: replay`: the partner's recorded requests (a workload from `migration-eval gpu size`) sent open loop at their logged pace / speed, streamed; GuideLLM-named metrics and answers for the quality check. |
+| `auto_tune_vllm/reporting/decision_trail.py` | New (MOD-137). Decision trail, rule scorecard, findings and frozen settings, and the comparison with the incumbent (from the context file), in results.md/json and report.html. |
+| `auto_tune_vllm/core/config.py` | `diagnosis` block; queue, prefill and decode time histograms (`_sum`/`_count`) added to `DIAGNOSTIC_VLLM_METRICS`; `DIAGNOSTIC_VLLM_INFO`. |
+| `auto_tune_vllm/metrics_scraping/vllm_metrics.py` | A histogram's `_sum` and `_count` are aggregated like counters (change over the window); numeric labels of info metrics (`cache_config_info`: KV cache size and max concurrency) kept as `vllm_<label>`. |
+| `auto_tune_vllm/execution/trial_controller.py` | Diagnostics also scrape `DIAGNOSTIC_VLLM_INFO`. |
+| `pyproject.toml` | `rulebook.yaml` shipped as package data. |
+| `tests/diagnosis/test_rules.py`, `tests/diagnosis/test_planner.py`, `tests/metrics_scraping/test_vllm_metrics.py` | New tests; histogram scraping test. |
+| `auto_tune_vllm/core/study_controller.py` | MOD-137 rule phase: planner built after the baselines (their spread is the noise), one rule trial at a time proposed before `study.ask()` once queued starting points have run, judged just before it is told, then the sampler with frozen settings fixed (`PartialFixedSampler`) or a stop (`diagnosis.then_search: false`). |
+| `auto_tune_vllm/benchmarks/config.py` | `replay_workload`, `replay_speed`, `replay_grace_seconds`; a replay counts as real text for the quality check. |
+| `auto_tune_vllm/execution/trial_controller.py` | `benchmark_type: replay` provider. |
+| `auto_tune_vllm/core/quality.py` | `quality.compare_tokens`: compare only each answer's first N words (long greedy answers drift under batching). |
+| `auto_tune_vllm/reporting/results_table.py`, `html_report.py`, `cli/main.py` | MOD-137 sections; machine readings table; the study config passed to the results table (for the context file). |
+| `examples/mme_mod137_partner_study.yaml` | New. A partner study: replay, diagnosis, incumbent latency limit, sized starting point. |
+| `tests/diagnosis/test_rule_phase.py`, `tests/benchmarks/test_replay.py`, `tests/core/test_mme_mod137_example.py` | New: the rule phase end to end on a simulated GPU, the replay against a fake streaming vLLM, the example config. |
