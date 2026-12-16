@@ -446,7 +446,9 @@ def size_serving(
                 best = (cost, price, n)
             break  # more GPUs of this type only cost more
     gpu, count = (best[1], best[2]) if best else (None, None)
-    if best is None:
+    if best is None and not prices.prices:
+        missing.append("the GPU price list is empty: no GPU type or cost can be chosen until real prices are added")
+    elif best is None:
         cap = f" within ${targets.max_monthly_cost_usd:g}/month" if targets.max_monthly_cost_usd is not None else ""
         missing.append(f"no priced GPU type fits {weights:.1f} GiB of weights + {kv.high:.1f} GiB of KV cache{cap} with up to {max(tp_sizes)} GPUs")
     else:

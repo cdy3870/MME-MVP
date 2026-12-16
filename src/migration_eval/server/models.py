@@ -12,6 +12,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from migration_eval.gpu.labels import Estimate
+from migration_eval.gpu.sizing import StudyPlan
+
 RunState = Literal["queued", "running", "cancelling", "done", "failed", "cancelled"]
 Tier = Literal["smoke", "full"]
 
@@ -105,3 +108,53 @@ class GpuReportInfo(ApiModel):
     recommendations: int
     has_costs: bool
     upload_id: str | None = None  # the export whose token counts priced cost per million tokens, if one was picked
+
+
+# --- MOD-139: self-hosting plans (static sizing; tuning comes later) -----------------------
+
+
+class SelfHostedModel(ApiModel):
+    """An open-weight model a plan can be made for (catalog/self_hosted_models.yaml)."""
+
+    model: str  # Hugging Face id, e.g. "Qwen/Qwen3-8B"
+    parameters_b: float
+    max_context: int
+    # With ?run_id=: the run's verdict on this model when it was one of the run's candidates
+    # (e.g. served by an API provider), so the screen can say whether swapping is safe.
+    run_candidate: str | None = None  # "together/Qwen/Qwen3-8B"
+    run_verdict: str | None = None  # safe_to_swap, swap_with_caveats, do_not_swap, insufficient_data
+    run_agreement: float | None = None
+
+
+class ServingPlanRequest(ApiModel):
+    upload_id: str
+    component: str
+    model: str  # one of the self-hosted models
+    run_id: str | None = None  # the migration-eval run: today's latency and cost, verdict on the model
+    gpu_report_id: str | None = None  # the partner's own GPUs and current vLLM settings
+    max_monthly_cost_usd: float | None = Field(default=None, gt=0)
+    latency_slack: float = Field(default=1.0, ge=0.5, le=5)  # the tuning limit: today's p95 x this
+    replay_sample: int = Field(default=500, ge=0, le=5000)  # requests kept for the tuning replay
+
+
+class ServingPlanInfo(ApiModel):
+    """One row of the list of plans."""
+
+    id: str
+    created_at: datetime
+    upload_id: str
+    component: str
+    model: str
+    run_id: str | None = None
+    gpu_report_id: str | None = None
+    gpu: str | None = None  # "L40 48GB"; None when nothing priced fits
+    gpu_count: int | None = None
+    monthly_cost: Estimate | None = None
+    monthly_savings: Estimate | None = None  # against today's bill, with a run
+    incumbent: str | None = None  # "openai/gpt-4o", with a run
+    replay_requests: int = 0  # requests kept for the tuning replay
+
+
+class ServingPlan(ApiModel):
+    info: ServingPlanInfo
+    plan: StudyPlan

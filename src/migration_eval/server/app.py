@@ -15,6 +15,11 @@ their errors into HTTP answers.
     GET    /api/gpu/reports          -> list of `GpuReportInfo`
     GET    /api/gpu/reports/{id}     -> the `GpuReport` JSON
     DELETE /api/gpu/reports/{id}
+    GET    /api/self-hosted-models   (?run_id=) -> list of `SelfHostedModel`, with the run's verdicts
+    POST   /api/serving-plans        `ServingPlanRequest` -> `ServingPlanInfo` (201)
+    GET    /api/serving-plans        -> list of `ServingPlanInfo`
+    GET    /api/serving-plans/{id}   -> `ServingPlan` (the static sizing, MOD-139)
+    DELETE /api/serving-plans/{id}
 
 A GPU report is built when its profile is uploaded (GPU-5 to GPU-9): assessment, recommendations,
 checklist, and costs when `gpu_prices.yaml` sits next to the catalog. Picking an export
@@ -44,6 +49,8 @@ from fastapi.staticfiles import StaticFiles
 
 from migration_eval.archive import MAX_ARCHIVE_BYTES, read_archive
 from migration_eval.capture.file_checks import FileRejected
+from migration_eval.gpu.open_models import FILENAME as OPEN_MODELS_FILENAME
+from migration_eval.gpu.open_models import OpenModels, load_open_models
 from migration_eval.gpu.prices import PriceTable, load_prices
 from migration_eval.gpu.profile import parse_profile
 from migration_eval.gpu.report import GpuReport, build_gpu_report
@@ -51,7 +58,19 @@ from migration_eval.keys import MissingKeys
 from migration_eval.models import Report
 from migration_eval.server.batch import BatchRuns
 from migration_eval.server.jobs import FactoryBuilder, RequestRejected, RunManager, real_factory_builder
-from migration_eval.server.models import GpuReportInfo, ProviderStatus, RunRequest, RunStatus, RunSummary, UploadInfo
+from migration_eval.server.models import (
+    GpuReportInfo,
+    ProviderStatus,
+    RunRequest,
+    RunStatus,
+    RunSummary,
+    SelfHostedModel,
+    ServingPlan,
+    ServingPlanInfo,
+    ServingPlanRequest,
+    UploadInfo,
+)
+from migration_eval.server.plans import make_plan
 from migration_eval.server.store import NotFound, Store
 
 CHUNK_BYTES = 1024 * 1024
@@ -183,7 +202,7 @@ def create_app(
         profile = parse_profile(text, "The file")
         records = await asyncio.to_thread(store.load_records, upload_id) if upload_id else None
         report = await asyncio.to_thread(build_gpu_report, profile, _gpu_prices(catalog_path), records)
-        return await asyncio.to_thread(store.save_gpu_report, file.filename or "gpu_profile.json", report, upload_id)
+        return await asyncio.to_thread(store.save_gpu_report, file.filename or "gpu_profile.json", report, upload_id, profile)
 
     @app.get("/api/gpu/reports")
     def list_gpu_reports() -> list[GpuReportInfo]:
@@ -196,6 +215,48 @@ def create_app(
     @app.delete("/api/gpu/reports/{report_id}", status_code=204)
     def delete_gpu_report(report_id: str) -> Response:
         store.delete_gpu_report(report_id)
+        return Response(status_code=204)
+
+    # --- MOD-139: self-hosting plans ------------------------------------------------------
+
+    def open_models() -> OpenModels:
+        path = catalog_path.parent / OPEN_MODELS_FILENAME
+        if not path.exists():
+            raise RequestRejected(f"No {OPEN_MODELS_FILENAME} next to the catalog: no model can be planned.", 503)
+        return load_open_models(path)
+
+    @app.get("/api/self-hosted-models")
+    def list_self_hosted_models(run_id: str | None = None) -> list[SelfHostedModel]:
+        candidates = store.get_report(run_id).candidates if run_id else []
+        out = []
+        for m in open_models().models:
+            match = next((c for c in candidates if m.names() & {c.model.rsplit("/", 1)[-1].lower()}), None)
+            out.append(SelfHostedModel(
+                model=m.model, parameters_b=m.parameters_b, max_context=m.max_position_embeddings,
+                run_candidate=f"{match.provider}/{match.model}" if match else None,
+                run_verdict=match.verdict.root if match else None,
+                run_agreement=match.agreement.rate if match else None,
+            ))  # fmt: skip
+        return out
+
+    @app.post("/api/serving-plans", status_code=201)
+    async def create_serving_plan(body: ServingPlanRequest) -> ServingPlanInfo:
+        prices = _gpu_prices(catalog_path)
+        if prices is None:
+            raise RequestRejected(f"No {GPU_PRICES_FILENAME} next to the catalog: GPUs can't be priced.", 503)
+        return await asyncio.to_thread(make_plan, store, body, open_models(), prices)
+
+    @app.get("/api/serving-plans")
+    def list_serving_plans() -> list[ServingPlanInfo]:
+        return store.list_plans()
+
+    @app.get("/api/serving-plans/{plan_id}")
+    def get_serving_plan(plan_id: str) -> ServingPlan:
+        return store.get_plan(plan_id)
+
+    @app.delete("/api/serving-plans/{plan_id}", status_code=204)
+    def delete_serving_plan(plan_id: str) -> Response:
+        store.delete_plan(plan_id)
         return Response(status_code=204)
 
     if frontend_dist is not None and (frontend_dist / "index.html").exists():

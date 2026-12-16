@@ -6,6 +6,10 @@
     <data_dir>/runs/<id>/report.json            the finished `Report`
     <data_dir>/gpu/<id>/report.json             a `GpuReport` (GPU-5 to GPU-9)
     <data_dir>/gpu/<id>/info.json               its `GpuReportInfo`
+    <data_dir>/gpu/<id>/profile.json            the uploaded `GpuProfile` (for self-hosting plans)
+    <data_dir>/plans/<id>/plan.json             a self-hosting `StudyPlan` (MOD-139)
+    <data_dir>/plans/<id>/workload.jsonl        its replay workload: recorded prompts
+    <data_dir>/plans/<id>/info.json             its `ServingPlanInfo`
 
 Ids are random (`uuid4().hex`) and are the only thing ever used to build a path: `_checked_id`
 rejects anything else, so a request cannot reach outside the data directory. The directory and
@@ -20,6 +24,7 @@ Open decisions (see the notes on RUN-7):
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -30,10 +35,19 @@ from pathlib import Path
 
 from migration_eval.archive import component_summaries
 from migration_eval.capture.sink import record_to_json
+from migration_eval.gpu.profile import GpuProfile
 from migration_eval.gpu.report import GpuReport
+from migration_eval.gpu.sizing import StudyPlan
 from migration_eval.models import CallRecord, Report
 from migration_eval.run import write_report
-from migration_eval.server.models import ComponentInfo, GpuReportInfo, RunStatus, UploadInfo
+from migration_eval.server.models import (
+    ComponentInfo,
+    GpuReportInfo,
+    RunStatus,
+    ServingPlan,
+    ServingPlanInfo,
+    UploadInfo,
+)
 
 _ID = re.compile(r"[0-9a-f]{32}")
 MAX_FILENAME_SHOWN = 200
@@ -81,6 +95,7 @@ class Store:
         self._uploads = _private_dir(self.root / "uploads")
         self._runs = _private_dir(self.root / "runs")
         self._gpu = _private_dir(self.root / "gpu")
+        self._plans = _private_dir(self.root / "plans")  # MOD-139
 
     def _folder(self, base: Path, item_id: str) -> Path:
         folder = base / _checked_id(item_id)
@@ -143,8 +158,12 @@ class Store:
             raise NotFound(upload_id) from None
 
     def delete_upload(self, upload_id: str) -> None:
-        """Remove the upload's folder. Raise `NotFound`."""
+        """Remove the upload's folder, and the self-hosting plans made from it (their replay
+        workloads are its recorded prompts). Raise `NotFound`."""
         shutil.rmtree(self._folder(self._uploads, upload_id))
+        for info in self.list_plans():
+            if info.upload_id == upload_id:
+                self.delete_plan(info.id)
 
     # runs
     def save_run(self, status: RunStatus) -> None:
@@ -188,7 +207,9 @@ class Store:
         shutil.rmtree(self._folder(self._runs, run_id))
 
     # GPU reports
-    def save_gpu_report(self, filename: str, report: GpuReport, upload_id: str | None = None) -> GpuReportInfo:
+    def save_gpu_report(
+        self, filename: str, report: GpuReport, upload_id: str | None = None, profile: GpuProfile | None = None
+    ) -> GpuReportInfo:
         """Give the report a new id, write it and its `GpuReportInfo`, and return the info."""
         report_id = uuid.uuid4().hex
         folder = _private_dir(self._gpu / report_id)
@@ -204,8 +225,19 @@ class Store:
             upload_id=upload_id,
         )
         _write_private(folder / "report.json", report.model_dump_json().encode("utf-8"))
+        if profile is not None:  # MOD-139: a self-hosting plan sizes on these GPUs and settings
+            _write_private(folder / "profile.json", profile.model_dump_json().encode("utf-8"))
         _write_private(folder / "info.json", info.model_dump_json().encode("utf-8"))  # last: its presence means "complete"
         return info
+
+    def get_gpu_profile(self, report_id: str) -> GpuProfile | None:
+        """The profile the report was built from; None for reports stored before profiles were kept.
+        Raise `NotFound` for an unknown report."""
+        folder = self._folder(self._gpu, report_id)
+        try:
+            return GpuProfile.model_validate_json((folder / "profile.json").read_bytes())
+        except OSError:
+            return None
 
     def get_gpu_report(self, report_id: str) -> GpuReport:
         """Raise `NotFound`."""
@@ -228,3 +260,39 @@ class Store:
     def delete_gpu_report(self, report_id: str) -> None:
         """Remove the report's folder. Raise `NotFound`."""
         shutil.rmtree(self._folder(self._gpu, report_id))
+
+    # self-hosting plans (MOD-139)
+    def save_plan(self, info: ServingPlanInfo, plan: StudyPlan) -> None:
+        """Write the plan, its replay workload (recorded prompts: owner-only, deleted with the
+        plan) and its `ServingPlanInfo`."""
+        folder = _private_dir(self._plans / _checked_id(info.id))
+        _write_private(folder / "plan.json", plan.model_dump_json().encode("utf-8"))
+        if plan.workload is not None:
+            lines = (json.dumps(item, ensure_ascii=False) for item in plan.workload.items)
+            _write_private(folder / "workload.jsonl", ("\n".join(lines) + "\n").encode("utf-8"))
+        _write_private(folder / "info.json", info.model_dump_json().encode("utf-8"))  # last: "complete"
+
+    def get_plan(self, plan_id: str) -> ServingPlan:
+        """Raise `NotFound`."""
+        folder = self._folder(self._plans, plan_id)
+        try:
+            return ServingPlan(
+                info=ServingPlanInfo.model_validate_json((folder / "info.json").read_bytes()),
+                plan=StudyPlan.model_validate_json((folder / "plan.json").read_bytes()),
+            )
+        except OSError:
+            raise NotFound(plan_id) from None
+
+    def list_plans(self) -> list[ServingPlanInfo]:
+        """Every plan, newest first. A folder without a readable info.json is skipped."""
+        infos: list[ServingPlanInfo] = []
+        for folder in self._plans.iterdir():
+            try:
+                infos.append(ServingPlanInfo.model_validate_json((folder / "info.json").read_bytes()))
+            except (OSError, ValueError):
+                continue
+        return sorted(infos, key=lambda i: i.created_at, reverse=True)
+
+    def delete_plan(self, plan_id: str) -> None:
+        """Remove the plan's folder, its workload included. Raise `NotFound`."""
+        shutil.rmtree(self._folder(self._plans, plan_id))
