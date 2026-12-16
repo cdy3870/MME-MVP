@@ -4,6 +4,8 @@ import { ReportHeader, ReportView } from "../components/ReportView";
 import { urlParams } from "../theme";
 import { GpuReportView } from "../components/GpuReportView";
 import { PlanView } from "../components/PlanView";
+import { TuningReportView } from "../components/TuningReportView";
+import { TUNING_EXAMPLES } from "../tuning-examples";
 import { formatDate } from "../format";
 import { ApiError, getGpuReport, getReport, getRun, getServingPlan } from "./api";
 import type { RunStatus, RunSummary, UploadInfo } from "./api-types";
@@ -12,6 +14,7 @@ import type { GpuReport } from "./gpu-types";
 import { GpuScreen } from "./GpuScreen";
 import { PlanScreen, type PlanSource } from "./PlanScreen";
 import type { ServingPlan } from "./plan-types";
+import type { TuningReport } from "./tuning-types";
 import { RunScreen } from "./RunScreen";
 import { RunsScreen } from "./RunsScreen";
 import { UploadScreen } from "./UploadScreen";
@@ -29,18 +32,20 @@ export type Step =
   | { name: "gpu" }
   | { name: "gpuReport"; id: string; report: GpuReport; createdAt?: string }
   | { name: "plan"; source?: PlanSource } // MOD-139: self-hosting plans
-  | { name: "planView"; serving: ServingPlan };
+  | { name: "planView"; serving: ServingPlan }
+  | { name: "tuningReport"; report: TuningReport; example?: string }; // MOD-139
 
 // Keep `?live=1` (and the theme) in the address bar, plus `?run=<id>` while a run is open,
 // `?gpu=<id>` while a GPU report is, or `?plan=<id>` while a self-hosting plan is, so a refresh or a
 // shared link comes back to the same place.
-function setAddress(open?: { run?: string; gpu?: string; plan?: string }) {
+function setAddress(open?: { run?: string; gpu?: string; plan?: string; tuning?: string }) {
   const next = new URLSearchParams({ live: "1" });
   const theme = urlParams.get("theme");
   if (theme) next.set("theme", theme);
   if (open?.run) next.set("run", open.run);
   if (open?.gpu) next.set("gpu", open.gpu);
   if (open?.plan) next.set("plan", open.plan);
+  if (open?.tuning) next.set("tuning", open.tuning);
   window.history.replaceState(null, "", `?${next.toString()}`);
 }
 
@@ -97,10 +102,16 @@ export function LiveApp() {
     const run = urlParams.get("run");
     const gpu = urlParams.get("gpu");
     const plan = urlParams.get("plan");
+    const tuning = urlParams.get("tuning");
+    const example = TUNING_EXAMPLES.find((e) => e.name === tuning);
     if (run) void openRun(run);
     else if (gpu) void openGpuReport(gpu);
     else if (plan) void openPlan(plan);
-    else setAddress();
+    else if (example) {
+      // Tuning reports come from tuning jobs (not built yet); until then, the bundled examples.
+      setStep({ name: "tuningReport", report: example.report, example: example.name });
+      setAddress({ tuning: example.name });
+    } else setAddress();
   }, []);
 
   function go(next: Step) {
@@ -137,6 +148,21 @@ export function LiveApp() {
             </button>
           </div>
         </ReportHeader>
+      ) : step.name === "tuningReport" ? (
+        <header className="top">
+          <div>
+            <p className="eyebrow">Tuning report{step.example ? " (example)" : ""}</p>
+            <h1>
+              {step.report.study.model ?? step.report.study.name}
+              {step.report.study.gpu ? ` on ${step.report.study.gpu.replace(" x ", " × ")}` : ""}
+            </h1>
+            <p className="meta">
+              {step.report.counts.trials} trials, generated {formatDate(step.report.generated_at)}
+              {step.report.today ? `, against ${step.report.today.provider}/${step.report.today.model} today` : ""}.
+            </p>
+          </div>
+          {nav}
+        </header>
       ) : step.name === "plan" || step.name === "planView" ? (
         <header className="top">
           <div>
@@ -193,6 +219,7 @@ export function LiveApp() {
       {step.name === "gpuReport" && <GpuReportView report={step.report} />}
       {step.name === "plan" && <PlanScreen key={step.source?.runId ?? "any"} source={step.source} onOpen={(info) => void openPlan(info.id)} />}
       {step.name === "planView" && <PlanView serving={step.serving} />}
+      {step.name === "tuningReport" && <TuningReportView report={step.report} />}
       {step.name === "report" && (
         <>
           {step.run.state === "cancelled" && <p className="notice">This run was stopped early, so candidates that had not finished are marked &ldquo;insufficient data&rdquo;.</p>}

@@ -268,3 +268,10 @@ code { font-size: 0.92em; background: var(--wash); padding: 1px 5px; border-radi
 .rec-gain { font-weight: 650; white-space: nowrap; }
 .rec-meta { color: var(--ink-2); font-size: 13px; }
 .checklist { margin: 0 0 8px; padding-left: 24px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+
+/* MOD-139: the tuning report's decision trail */
+.trail { margin: 0; padding: 4px 16px 4px 36px; }
+.trail li { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.trail li:last-child { border-bottom: none; }
+.trail p { margin: 2px 0; }
+.inline-sub { font-size: 12px; color: var(--ink-2); }

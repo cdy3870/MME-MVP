@@ -171,7 +171,8 @@ export function PlanView({ serving }: { serving: ServingPlan }) {
         <p className="section-note">
           A tuning study replays {info.replay_requests} of your recorded requests on a GPU, starting from these settings, and keeps only the
           changes that measurably help without slowing past the latency limit. Running it from here comes next; until then, it runs by hand
-          with these inputs (the replayed prompts stay on this server).
+          with these inputs (the replayed prompts stay on this server).{" "}
+          <a href="?live=1&tuning=simulated_rule_phase">See what a tuning report looks like</a> (an example from a simulated GPU).
         </p>
         <div className="actions" style={{ justifyContent: "flex-start" }}>
           <button type="button" className="btn" onClick={() => download("study_inputs.json", plan.study_inputs)}>
