@@ -20,6 +20,13 @@ their errors into HTTP answers.
     GET    /api/serving-plans        -> list of `ServingPlanInfo`
     GET    /api/serving-plans/{id}   -> `ServingPlan` (the static sizing, MOD-139)
     DELETE /api/serving-plans/{id}
+    GET    /api/tuning/executor      -> `TuningExecutorInfo`: can this server run a study, and where
+    POST   /api/tuning               `TuningRequest` -> `TuningStatus` (201)
+    GET    /api/tuning               -> list of `TuningStatus`
+    GET    /api/tuning/{id}          -> `TuningStatus` (phase, trials, current trial, decision trail)
+    POST   /api/tuning/{id}/cancel   -> `TuningStatus`
+    GET    /api/tuning/{id}/report   -> tuning_report.json (404 until the study has one)
+    DELETE /api/tuning/{id}
 
 A GPU report is built when its profile is uploaded (GPU-5 to GPU-9): assessment, recommendations,
 checklist, and costs when `gpu_prices.yaml` sits next to the catalog. Picking an export
@@ -68,9 +75,13 @@ from migration_eval.server.models import (
     ServingPlan,
     ServingPlanInfo,
     ServingPlanRequest,
+    TuningExecutorInfo,
+    TuningRequest,
+    TuningStatus,
     UploadInfo,
 )
 from migration_eval.server.plans import make_plan
+from migration_eval.server.tuning import Executor, TuningManager
 from migration_eval.server.store import NotFound, Store
 
 CHUNK_BYTES = 1024 * 1024
@@ -106,6 +117,7 @@ def create_app(
     factory_builder: FactoryBuilder = real_factory_builder,
     frontend_dist: Path | None = None,
     batch: BatchRuns | None = None,
+    tuner: Executor | None = None,
 ) -> FastAPI:
     """Build the app: a `Store` in `data_dir`, a `RunManager`, the exception handlers described
     above and the routes below. When `frontend_dist` exists (the output of `npm run build`), serve
@@ -114,6 +126,7 @@ def create_app(
     """
     store = Store(data_dir)
     manager = RunManager(store, catalog_path, factory_builder, batch=batch)
+    tuning = TuningManager(store, tuner)  # MOD-139
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -256,7 +269,40 @@ def create_app(
 
     @app.delete("/api/serving-plans/{plan_id}", status_code=204)
     def delete_serving_plan(plan_id: str) -> Response:
+        if any(s.plan_id == plan_id and s.state in ("running", "cancelling") for s in tuning.list()):
+            raise RequestRejected("A study from this plan is running. Stop it before deleting the plan.", 409)
         store.delete_plan(plan_id)
+        return Response(status_code=204)
+
+    # --- MOD-139: tuning studies -----------------------------------------------------------
+
+    @app.get("/api/tuning/executor")
+    def tuning_executor() -> TuningExecutorInfo:
+        return tuning.executor_info()
+
+    @app.post("/api/tuning", status_code=201)
+    def start_tuning(body: TuningRequest) -> TuningStatus:
+        return tuning.start(body)
+
+    @app.get("/api/tuning")
+    def list_tuning() -> list[TuningStatus]:
+        return tuning.list()
+
+    @app.get("/api/tuning/{tuning_id}")
+    def get_tuning(tuning_id: str) -> TuningStatus:
+        return tuning.status(tuning_id)
+
+    @app.post("/api/tuning/{tuning_id}/cancel")
+    def cancel_tuning(tuning_id: str) -> TuningStatus:
+        return tuning.cancel(tuning_id)
+
+    @app.get("/api/tuning/{tuning_id}/report")
+    def get_tuning_report(tuning_id: str) -> dict:
+        return tuning.report(tuning_id)
+
+    @app.delete("/api/tuning/{tuning_id}", status_code=204)
+    def delete_tuning(tuning_id: str) -> Response:
+        tuning.delete(tuning_id)
         return Response(status_code=204)
 
     if frontend_dist is not None and (frontend_dist / "index.html").exists():

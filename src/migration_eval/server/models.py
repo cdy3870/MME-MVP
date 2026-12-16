@@ -158,3 +158,46 @@ class ServingPlanInfo(ApiModel):
 class ServingPlan(ApiModel):
     info: ServingPlanInfo
     plan: StudyPlan
+
+
+# --- MOD-139: tuning studies ------------------------------------------------------------------
+
+TuningState = Literal["running", "cancelling", "done", "failed", "cancelled"]
+
+
+class TuningExecutorInfo(ApiModel):
+    """Whether this server can run a tuning study, and where."""
+
+    available: bool
+    kind: Literal["local", "demo"] | None = None
+    note: str
+
+
+class TuningRequest(ApiModel):
+    plan_id: str
+    n_trials: int = Field(default=20, ge=6, le=100)  # includes the 2 baseline runs
+    max_rule_trials: int = Field(default=10, ge=0, le=50)
+    # The UI sets this only after the user has seen that the plan's recorded prompts will be
+    # replayed on our GPU, as RunRequest.confirmed does for sending prompts to providers.
+    confirmed: bool
+
+
+class TuningStatus(ApiModel):
+    id: str
+    plan_id: str
+    component: str
+    model: str
+    executor: Literal["local", "demo"]
+    state: TuningState
+    phase: str | None = None  # baselines, starting points, rules, search, confirmation, done
+    trials_done: int = 0
+    trials_total: int | None = None
+    reruns_done: int | None = None  # during confirmation
+    reruns_total: int | None = None
+    current: list[dict] = []  # the trial(s) running: {trial, kind, label, params}
+    trail: list[dict] = []  # decision trail so far, as in the tuning report
+    started_at: datetime
+    finished_at: datetime | None = None
+    est_minutes: int | None = None  # rough, from the trial count
+    error: str | None = None
+    has_report: bool = False

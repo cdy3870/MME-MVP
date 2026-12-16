@@ -10,6 +10,8 @@
     <data_dir>/plans/<id>/plan.json             a self-hosting `StudyPlan` (MOD-139)
     <data_dir>/plans/<id>/workload.jsonl        its replay workload: recorded prompts
     <data_dir>/plans/<id>/info.json             its `ServingPlanInfo`
+    <data_dir>/tuning/<id>/state.json            a tuning study's `TuningStatus` (server/tuning.py)
+    <data_dir>/tuning/<id>/study/                its tuner folder: config, workload copy, results
 
 Ids are random (`uuid4().hex`) and are the only thing ever used to build a path: `_checked_id`
 rejects anything else, so a request cannot reach outside the data directory. The directory and
@@ -46,6 +48,7 @@ from migration_eval.server.models import (
     RunStatus,
     ServingPlan,
     ServingPlanInfo,
+    TuningStatus,
     UploadInfo,
 )
 
@@ -96,6 +99,7 @@ class Store:
         self._runs = _private_dir(self.root / "runs")
         self._gpu = _private_dir(self.root / "gpu")
         self._plans = _private_dir(self.root / "plans")  # MOD-139
+        self._tuning = _private_dir(self.root / "tuning")  # MOD-139
 
     def _folder(self, base: Path, item_id: str) -> Path:
         folder = base / _checked_id(item_id)
@@ -294,5 +298,45 @@ class Store:
         return sorted(infos, key=lambda i: i.created_at, reverse=True)
 
     def delete_plan(self, plan_id: str) -> None:
-        """Remove the plan's folder, its workload included. Raise `NotFound`."""
+        """Remove the plan's folder, its workload included, and the tuning studies made from it
+        (each holds a copy of the workload). Raise `NotFound`."""
         shutil.rmtree(self._folder(self._plans, plan_id))
+        for status in self.list_tunings():
+            if status.plan_id == plan_id:
+                self.delete_tuning(status.id)
+
+    def plan_workload_path(self, plan_id: str) -> Path | None:
+        """The plan's replay workload, or None when it kept none. Raise `NotFound`."""
+        path = self._folder(self._plans, plan_id) / "workload.jsonl"
+        return path if path.exists() else None
+
+    # tuning studies (MOD-139)
+    def tuning_study_dir(self, tuning_id: str) -> Path:
+        """The study's tuner folder, created (owner-only) on first use."""
+        return _private_dir(_private_dir(self._tuning / _checked_id(tuning_id)) / "study")
+
+    def save_tuning(self, status: TuningStatus) -> None:
+        folder = _private_dir(self._tuning / _checked_id(status.id))
+        _write_private(folder / "state.json", status.model_dump_json().encode("utf-8"))
+
+    def get_tuning(self, tuning_id: str) -> TuningStatus:
+        """Raise `NotFound`."""
+        folder = self._folder(self._tuning, tuning_id)
+        try:
+            return TuningStatus.model_validate_json((folder / "state.json").read_bytes())
+        except OSError:
+            raise NotFound(tuning_id) from None
+
+    def list_tunings(self) -> list[TuningStatus]:
+        """Every study, newest first."""
+        studies: list[TuningStatus] = []
+        for folder in self._tuning.iterdir():
+            try:
+                studies.append(TuningStatus.model_validate_json((folder / "state.json").read_bytes()))
+            except (OSError, ValueError):
+                continue
+        return sorted(studies, key=lambda s: s.started_at, reverse=True)
+
+    def delete_tuning(self, tuning_id: str) -> None:
+        """Remove the study's folder (its workload copy and results). Raise `NotFound`."""
+        shutil.rmtree(self._folder(self._tuning, tuning_id))

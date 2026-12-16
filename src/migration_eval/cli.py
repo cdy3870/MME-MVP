@@ -692,6 +692,8 @@ def serve_command(
     job_definition: str | None = typer.Option(None, "--job-definition", help="With --executor batch: default mme-worker-<partner>."),
     region: str | None = typer.Option(None, "--region", help="With --executor batch: AWS region (default: your AWS config)."),
     run_timeout: int = typer.Option(3600, "--run-timeout", help="With --executor batch: seconds a run may take before Batch stops it (min 60)."),
+    tuner: str | None = typer.Option(None, "--tuner", help='MOD-139: run tuning studies on this machine\'s GPU with this command, e.g. "auto-tune-vllm" (its own environment, with AUTO_TUNE_VLLM_PYTHON set).'),
+    tuner_demo: bool = typer.Option(False, "--tuner-demo", help="MOD-139: play an example tuning study back instead of running one (no GPU needed)."),
 ) -> None:
     """Start the local server and UI: upload an export, run an evaluation, read the report.
 
@@ -735,8 +737,25 @@ def serve_command(
         s = batch.settings
         typer.echo(f"Runs go to AWS Batch: queue {s.queue}, job definition {s.job_definition}, results in s3://{s.bucket}/{s.runs_prefix}/")
 
+    if tuner and tuner_demo:
+        raise typer.BadParameter("pass one of --tuner and --tuner-demo", param_hint="--tuner")
+    tuning_executor = None
+    if tuner:
+        import shlex
+
+        from migration_eval.server.tuning import LocalTuner
+
+        tuning_executor = LocalTuner(shlex.split(tuner))
+        typer.echo(f"Tuning studies run on this machine: {tuner}")
+    elif tuner_demo:
+        from migration_eval.server.tuning import DemoTuner
+
+        example = Path(__file__).resolve().parents[2] / "schema" / "examples" / "tuning" / "simulated_rule_phase.json"
+        tuning_executor = DemoTuner(example)
+        typer.echo("Tuning studies are a demo: an example is played back, nothing runs on a GPU.")
+
     dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-    app_ = create_app(data_dir, catalog, frontend_dist=dist if dist.exists() else None, batch=batch)
+    app_ = create_app(data_dir, catalog, frontend_dist=dist if dist.exists() else None, batch=batch, tuner=tuning_executor)
 
     if batch is not None:
         typer.echo(f"Provider keys come from the Secrets Manager secret {batch.settings.keys_secret_id or '(none set in the job definition)'}")
