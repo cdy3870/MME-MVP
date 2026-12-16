@@ -13,11 +13,11 @@ import type {
 } from "../live/gpu-types";
 
 // GPU-8: every number says where it came from. Measured = the partner's own capture; estimated = ours.
-function Measured() {
+export function Measured() {
   return <span className="basis measured" title="Read from your own capture">Measured</span>;
 }
 
-function Estimated({ estimate }: { estimate?: Estimate }) {
+export function Estimated({ estimate }: { estimate?: Estimate }) {
   const title = estimate && estimate.assumptions.length > 0 ? `Assumes: ${estimate.assumptions.join("; ")}` : "Our estimate, not measured";
   return <span className="basis estimated" title={title}>Estimate</span>;
 }
@@ -65,7 +65,7 @@ const INTERCONNECT: Record<string, string> = {
 const num = (x: number | null | undefined, digits = 0): string => (x == null ? "—" : x.toFixed(digits));
 const share = (x: number | undefined): string => (x == null ? "—" : `${Math.round(x * 100)}%`);
 
-function Tile({ label, value, note, badge }: { label: string; value: React.ReactNode; note?: React.ReactNode; badge?: React.ReactNode }) {
+export function Tile({ label, value, note, badge }: { label: string; value: React.ReactNode; note?: React.ReactNode; badge?: React.ReactNode }) {
   return (
     <div className="tile">
       <div className="tile-label">

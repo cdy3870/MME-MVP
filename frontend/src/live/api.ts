@@ -5,6 +5,7 @@
 import type { Report } from "../../../ts/report.v0";
 import type { ProviderStatus, RunRequest, RunStatus, RunSummary, UploadInfo } from "./api-types";
 import type { GpuReport, GpuReportInfo } from "./gpu-types";
+import type { SelfHostedModel, ServingPlan, ServingPlanInfo, ServingPlanRequest } from "./plan-types";
 
 /** A failed request. `message` is the server's `detail`, already worded for the user. */
 export class ApiError extends Error {
@@ -106,3 +107,21 @@ export const getGpuReport = (id: string): Promise<GpuReport> => request(`/api/gp
 
 /** DELETE /api/gpu/reports/{id}. */
 export const deleteGpuReport = (id: string): Promise<void> => request(`/api/gpu/reports/${id}`, { method: "DELETE" });
+
+// --- MOD-139: self-hosting plans ---------------------------------------------------------------
+
+/** GET /api/self-hosted-models; with a run, each model carries the run's verdict on it. */
+export const listSelfHostedModels = (runId?: string): Promise<SelfHostedModel[]> =>
+  request(`/api/self-hosted-models${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`);
+
+/** POST /api/serving-plans: size a self-hosted deployment and store the plan. */
+export const createServingPlan = (body: ServingPlanRequest): Promise<ServingPlanInfo> => request("/api/serving-plans", post(body));
+
+/** GET /api/serving-plans: stored plans, newest first. */
+export const listServingPlans = (): Promise<ServingPlanInfo[]> => request("/api/serving-plans");
+
+/** GET /api/serving-plans/{id}. */
+export const getServingPlan = (id: string): Promise<ServingPlan> => request(`/api/serving-plans/${id}`);
+
+/** DELETE /api/serving-plans/{id} (its replay workload with it). */
+export const deleteServingPlan = (id: string): Promise<void> => request(`/api/serving-plans/${id}`, { method: "DELETE" });
