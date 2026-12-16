@@ -153,3 +153,61 @@ def test_reports_show_the_trail_scorecard_findings_and_today(tmp_path):
 
     page = html_report.render(controller.study, config)
     assert "<h2>Decision trail</h2>" in page and "Rule scorecard" in page and "Against today" in page
+
+
+def test_tuning_report_for_the_ui(tmp_path):
+    """MME (MOD-139): tuning_report.json, written with results.md, has what the report screen shows."""
+    from auto_tune_vllm.reporting import results_table, tuning_report
+
+    config = _config(tmp_path)
+    context = json.loads(open(config.diagnosis.context).read())
+    context["sizing"] = {"gpu": "L40 48GB", "count": 1, "monthly_cost": {"low": 584, "high": 876},
+                         "settings": {"max_num_seqs": 64, "gpu_memory_utilization": 0.9},
+                         "reasons": {"max_num_seqs": "peak concurrency in the logs (64)"}}  # fmt: skip
+    open(config.diagnosis.context, "w").write(json.dumps(context))
+    controller = StudyController(backend=SimulatedGpu(), study=optuna.create_study(direction="maximize"), config=config)
+    controller.run_optimization(max_concurrent_trials=1, poll_interval=0)
+    results_table.write(controller.study, tmp_path / "out", config)
+    doc = json.loads((tmp_path / "out" / "tuning_report.json").read_text())
+
+    assert doc["schema_version"] == tuning_report.SCHEMA_VERSION
+    assert doc["study"]["model"] == "m" and doc["study"]["gpu"] == "1 x L40 48GB"
+    assert doc["costs"]["self_hosted_monthly"] == {"low": 584, "high": 876}
+    rec = doc["recommendation"]
+    settings = {s["name"]: s for s in rec["settings"]}
+    # The rules raised both settings from the sized starting point.
+    assert settings["max_num_seqs"]["started"] == 64 and settings["max_num_seqs"]["changed"]
+    assert settings["gpu_memory_utilization"]["value"] == 0.92
+    assert settings["gpu_memory_utilization"]["source"] in ("rule", "search")
+    assert all(f.startswith("--") for f in rec["flags"])
+    assert [r["rule"] for r in doc["decision_trail"]] == ["queue-with-room", "kv-pressure"]
+    assert doc["frozen"] == {"gpu_memory_utilization": 0.92}
+    assert {p["kind"] for p in doc["points"]} >= {"baseline", "starting point", "search"}
+    assert all(isinstance(n, int) for n in doc["front"])
+
+
+def test_flags():
+    from auto_tune_vllm.reporting.tuning_report import _flag
+
+    assert _flag("max_num_seqs", 128) == "--max-num-seqs 128"
+    assert _flag("enable_chunked_prefill", False) == "--no-enable-chunked-prefill"
+    assert _flag("enable_prefix_caching", None) is None
+
+
+def test_the_bundled_example_matches_what_build_writes(tmp_path):
+    """The frontend's example (schema/examples/tuning) must have the same shape as a fresh report:
+    regenerate it with scripts/make_example_tuning_report.py when tuning_report.py changes."""
+    from pathlib import Path
+
+    from auto_tune_vllm.reporting import tuning_report
+
+    example = Path(__file__).resolve().parents[3] / "schema" / "examples" / "tuning" / "simulated_rule_phase.json"
+    bundled = json.loads(example.read_text())
+    config = _config(tmp_path)
+    controller = StudyController(backend=SimulatedGpu(), study=optuna.create_study(direction="maximize"), config=config)
+    controller.run_optimization(max_concurrent_trials=1, poll_interval=0)
+    fresh = tuning_report.build(controller.study, config)
+    assert set(bundled) == set(fresh)
+    assert bundled["schema_version"] == fresh["schema_version"]
+    assert set(bundled["recommendation"]) == set(fresh["recommendation"])
+    assert set(bundled["recommendation"]["settings"][0]) == set(fresh["recommendation"]["settings"][0])

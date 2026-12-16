@@ -828,6 +828,9 @@ def plan_study(
             "count": sizing.count,
             "monthly_cost": sizing.monthly_cost.model_dump(mode="json") if sizing.monthly_cost else None,
             "incumbent_monthly_cost": inc_cost.model_dump(mode="json") if inc_cost else None,
+            # The static plan, so the tuning report can say why a setting it kept was chosen.
+            "settings": starting_point_parameters(sizing.settings),
+            "reasons": sizing.reasons,
         }
     inputs = study_inputs(sizing, incumbent, context_path=context_path, latency_slack=latency_slack)
     if current is not None and (point := current_starting_point(current)) is not None:

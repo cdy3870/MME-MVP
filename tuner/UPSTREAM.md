@@ -78,3 +78,6 @@ and this list records what changed.
 | `auto_tune_vllm/reporting/results_table.py`, `html_report.py`, `cli/main.py` | MOD-137 sections; machine readings table; the study config passed to the results table (for the context file). |
 | `examples/mme_mod137_partner_study.yaml` | New. A partner study: replay, diagnosis, incumbent latency limit, sized starting point. |
 | `tests/diagnosis/test_rule_phase.py`, `tests/benchmarks/test_replay.py`, `tests/core/test_mme_mod137_example.py` | New: the rule phase end to end on a simulated GPU, the replay against a fake streaming vLLM, the example config. |
+| `auto_tune_vllm/reporting/tuning_report.py` | New (MOD-139). `tuning_report.json` (schema "tuning-v0"), written with results.md: everything the UI's tuning report shows, including where each recommended setting came from. |
+| `auto_tune_vllm/reporting/results_table.py` | Also writes `tuning_report.json`. |
+| `scripts/make_example_tuning_report.py` | New (MOD-139). The frontend's example tuning report, from the simulated-GPU study. |

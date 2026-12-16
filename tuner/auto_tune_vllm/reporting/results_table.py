@@ -366,6 +366,9 @@ def write(study: optuna.Study, out_dir: Path, config: Any = None) -> Path:
     (out_dir / "results.json").write_text(json.dumps(to_json(study, rows), indent=2, default=str))
     path = out_dir / "results.md"
     path.write_text(to_markdown(study, rows, load_context(config)))
+    from .tuning_report import write as write_tuning_report  # MME (MOD-139): the UI's report
+
+    write_tuning_report(study, out_dir, config)
     return path
 
 
