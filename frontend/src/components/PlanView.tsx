@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { Estimate } from "../live/gpu-types";
 import type { ServingPlan, ServingSettings } from "../live/plan-types";
 import { Estimated, Measured, Tile, formatEstimate } from "./GpuReportView";
@@ -46,8 +47,8 @@ function EstimateTile({ label, estimate, note }: { label: string; estimate: Esti
 }
 
 /** A self-hosting plan (MOD-139): the static sizing, before any tuning. */
-export function PlanView({ serving }: { serving: ServingPlan }) {
-  const { plan, info } = serving;
+export function PlanView({ serving, verify }: { serving: ServingPlan; verify?: (byHand: ReactNode) => ReactNode }) {
+  const { plan } = serving;
   const { sizing, traffic, incumbent } = plan;
   const notes = [...new Set([...sizing.missing, ...(incumbent?.notes ?? [])])];
   const reason = (key: string) => sizing.reasons[key] ?? "";
@@ -166,23 +167,33 @@ export function PlanView({ serving }: { serving: ServingPlan }) {
         </pre>
       </section>
 
-      <section aria-labelledby="plan-next-h">
-        <h2 id="plan-next-h">Next: verify it on our GPUs</h2>
-        <p className="section-note">
-          A tuning study replays {info.replay_requests} of your recorded requests on a GPU, starting from these settings, and keeps only the
-          changes that measurably help without slowing past the latency limit. Running it from here comes next; until then, it runs by hand
-          with these inputs (the replayed prompts stay on this server).{" "}
-          <a href="?live=1&tuning=simulated_rule_phase">See what a tuning report looks like</a> (an example from a simulated GPU).
-        </p>
-        <div className="actions" style={{ justifyContent: "flex-start" }}>
-          <button type="button" className="btn" onClick={() => download("study_inputs.json", plan.study_inputs)}>
-            Download study inputs
-          </button>
-          <button type="button" className="btn" onClick={() => download("context.json", plan.context)}>
-            Download context
-          </button>
-        </div>
-      </section>
+      {(() => {
+        const byHand = (
+          <>
+            <p className="section-note">
+              Run <code>auto-tune-vllm optimize</code> with these inputs merged into a study config (see{" "}
+              <code>tuner/examples/mme_mod137_partner_study.yaml</code>). The replayed prompts stay on this server.{" "}
+              <a href="?live=1&tuning=simulated_rule_phase">See what a tuning report looks like</a> (an example from a simulated GPU).
+            </p>
+            <div className="actions" style={{ justifyContent: "flex-start" }}>
+              <button type="button" className="btn" onClick={() => download("study_inputs.json", plan.study_inputs)}>
+                Download study inputs
+              </button>
+              <button type="button" className="btn" onClick={() => download("context.json", plan.context)}>
+                Download context
+              </button>
+            </div>
+          </>
+        );
+        return verify ? (
+          verify(byHand)
+        ) : (
+          <section aria-labelledby="plan-next-h">
+            <h2 id="plan-next-h">Next: verify it on our GPUs</h2>
+            {byHand}
+          </section>
+        );
+      })()}
 
       {notes.length > 0 && (
         <details className="rules" open>

@@ -268,17 +268,11 @@ function moved(step: TrailStep): string {
     .join(", ");
 }
 
-function TrailSection({ report }: { report: TuningReport }) {
-  if (report.decision_trail.length === 0) return null;
+/** The decision trail, one step per rule trial: what it saw, what it changed, kept or reverted. */
+export function TrailList({ steps }: { steps: TrailStep[] }) {
   return (
-    <section aria-labelledby="tr-trail-h">
-      <h2 id="tr-trail-h">How the settings were found</h2>
-      <p className="section-note">
-        Each step read what the best settings so far measured, applied the rule that fit, and kept the change only if it did what the rule
-        expected by more than run-to-run noise.
-      </p>
       <ol className="card trail">
-        {report.decision_trail.map((s) => (
+        {steps.map((s) => (
           <li key={s.trial}>
             <p>
               <strong>Trial {s.trial}</strong>
@@ -300,6 +294,19 @@ function TrailSection({ report }: { report: TuningReport }) {
           </li>
         ))}
       </ol>
+  );
+}
+
+function TrailSection({ report }: { report: TuningReport }) {
+  if (report.decision_trail.length === 0) return null;
+  return (
+    <section aria-labelledby="tr-trail-h">
+      <h2 id="tr-trail-h">How the settings were found</h2>
+      <p className="section-note">
+        Each step read what the best settings so far measured, applied the rule that fit, and kept the change only if it did what the rule
+        expected by more than run-to-run noise.
+      </p>
+      <TrailList steps={report.decision_trail} />
     </section>
   );
 }

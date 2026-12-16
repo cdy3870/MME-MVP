@@ -7,14 +7,16 @@ import { PlanView } from "../components/PlanView";
 import { TuningReportView } from "../components/TuningReportView";
 import { TUNING_EXAMPLES } from "../tuning-examples";
 import { formatDate } from "../format";
-import { ApiError, getGpuReport, getReport, getRun, getServingPlan } from "./api";
+import { ApiError, getGpuReport, getReport, getRun, getServingPlan, getTuning, getTuningReport } from "./api";
 import type { RunStatus, RunSummary, UploadInfo } from "./api-types";
 import { ConfigureScreen } from "./ConfigureScreen";
 import type { GpuReport } from "./gpu-types";
 import { GpuScreen } from "./GpuScreen";
 import { PlanScreen, type PlanSource } from "./PlanScreen";
 import type { ServingPlan } from "./plan-types";
-import type { TuningReport } from "./tuning-types";
+import type { TuningReport, TuningStatus } from "./tuning-types";
+import { TuningScreen } from "./TuningScreen";
+import { VerifyPanel } from "./VerifyPanel";
 import { RunScreen } from "./RunScreen";
 import { RunsScreen } from "./RunsScreen";
 import { UploadScreen } from "./UploadScreen";
@@ -33,12 +35,13 @@ export type Step =
   | { name: "gpuReport"; id: string; report: GpuReport; createdAt?: string }
   | { name: "plan"; source?: PlanSource } // MOD-139: self-hosting plans
   | { name: "planView"; serving: ServingPlan }
-  | { name: "tuningReport"; report: TuningReport; example?: string }; // MOD-139
+  | { name: "tuning"; study: TuningStatus } // MOD-139: a study running (or ended without a report)
+  | { name: "tuningReport"; report: TuningReport; example?: string; study?: TuningStatus }; // MOD-139
 
 // Keep `?live=1` (and the theme) in the address bar, plus `?run=<id>` while a run is open,
 // `?gpu=<id>` while a GPU report is, or `?plan=<id>` while a self-hosting plan is, so a refresh or a
 // shared link comes back to the same place.
-function setAddress(open?: { run?: string; gpu?: string; plan?: string; tuning?: string }) {
+function setAddress(open?: { run?: string; gpu?: string; plan?: string; tuning?: string; study?: string }) {
   const next = new URLSearchParams({ live: "1" });
   const theme = urlParams.get("theme");
   if (theme) next.set("theme", theme);
@@ -46,6 +49,7 @@ function setAddress(open?: { run?: string; gpu?: string; plan?: string; tuning?:
   if (open?.gpu) next.set("gpu", open.gpu);
   if (open?.plan) next.set("plan", open.plan);
   if (open?.tuning) next.set("tuning", open.tuning);
+  if (open?.study) next.set("study", open.study);
   window.history.replaceState(null, "", `?${next.toString()}`);
 }
 
@@ -98,15 +102,35 @@ export function LiveApp() {
     }
   }
 
+  // A study: its report once it has one, its progress otherwise.
+  async function openTuning(id: string) {
+    try {
+      const study = await getTuning(id);
+      if (study.state === "done" && study.has_report) {
+        setStep({ name: "tuningReport", report: await getTuningReport(id), study });
+      } else {
+        setStep({ name: "tuning", study });
+      }
+      setAddress({ study: id });
+      setError(null);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Could not open that study.");
+      setStep({ name: "plan" });
+      setAddress();
+    }
+  }
+
   useEffect(() => {
     const run = urlParams.get("run");
     const gpu = urlParams.get("gpu");
     const plan = urlParams.get("plan");
     const tuning = urlParams.get("tuning");
+    const study = urlParams.get("study");
     const example = TUNING_EXAMPLES.find((e) => e.name === tuning);
     if (run) void openRun(run);
     else if (gpu) void openGpuReport(gpu);
     else if (plan) void openPlan(plan);
+    else if (study) void openTuning(study);
     else if (example) {
       // Tuning reports come from tuning jobs (not built yet); until then, the bundled examples.
       setStep({ name: "tuningReport", report: example.report, example: example.name });
@@ -120,6 +144,7 @@ export function LiveApp() {
     if (next.name === "run" || next.name === "report") setAddress({ run: next.run.id });
     else if (next.name === "gpuReport") setAddress({ gpu: next.id });
     else if (next.name === "planView") setAddress({ plan: next.serving.info.id });
+    else if (next.name === "tuning") setAddress({ study: next.study.id });
     else setAddress();
   }
 
@@ -148,6 +173,17 @@ export function LiveApp() {
             </button>
           </div>
         </ReportHeader>
+      ) : step.name === "tuning" ? (
+        <header className="top">
+          <div>
+            <p className="eyebrow">Tuning study{step.study.executor === "demo" ? " (demo)" : ""}</p>
+            <h1>
+              {step.study.component} on {step.study.model}
+            </h1>
+            <p className="meta">Started {formatDate(step.study.started_at)}.</p>
+          </div>
+          {nav}
+        </header>
       ) : step.name === "tuningReport" ? (
         <header className="top">
           <div>
@@ -218,7 +254,20 @@ export function LiveApp() {
       {step.name === "gpu" && <GpuScreen onOpen={(info) => void openGpuReport(info.id, info.created_at)} />}
       {step.name === "gpuReport" && <GpuReportView report={step.report} />}
       {step.name === "plan" && <PlanScreen key={step.source?.runId ?? "any"} source={step.source} onOpen={(info) => void openPlan(info.id)} />}
-      {step.name === "planView" && <PlanView serving={step.serving} />}
+      {step.name === "planView" && (
+        <PlanView
+          serving={step.serving}
+          verify={(byHand) => (
+            <VerifyPanel
+              plan={step.serving.info}
+              byHand={byHand}
+              onStarted={(study) => go({ name: "tuning", study })}
+              onOpen={(study) => void openTuning(study.id)}
+            />
+          )}
+        />
+      )}
+      {step.name === "tuning" && <TuningScreen key={step.study.id} study={step.study} onViewReport={(study) => void openTuning(study.id)} />}
       {step.name === "tuningReport" && <TuningReportView report={step.report} />}
       {step.name === "report" && (
         <>

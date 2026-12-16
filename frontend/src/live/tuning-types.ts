@@ -111,3 +111,49 @@ export function looksLikeTuningReport(value: unknown): value is TuningReport {
   const r = value as Partial<TuningReport> | null;
   return !!r && typeof r === "object" && r.schema_version === "tuning-v0" && Array.isArray(r.rows) && Array.isArray(r.points);
 }
+
+// --- the study as it runs (src/migration_eval/server/models.py: TuningStatus) ----------------
+
+export type TuningState = "running" | "cancelling" | "done" | "failed" | "cancelled";
+export type TuningPhase = "baselines" | "starting points" | "rules" | "search" | "confirmation" | "done";
+
+export interface TuningExecutorInfo {
+  available: boolean;
+  kind: "local" | "demo" | null;
+  note: string;
+}
+
+export interface TuningRequest {
+  plan_id: string;
+  n_trials?: number;
+  max_rule_trials?: number;
+  confirmed: boolean;
+}
+
+export interface CurrentTrial {
+  trial: number;
+  kind: "baseline" | "starting point" | "rule" | "search" | "rerun";
+  label: string;
+  params: Record<string, unknown>;
+}
+
+export interface TuningStatus {
+  id: string;
+  plan_id: string;
+  component: string;
+  model: string;
+  executor: "local" | "demo";
+  state: TuningState;
+  phase: TuningPhase | null;
+  trials_done: number;
+  trials_total: number | null;
+  reruns_done: number | null;
+  reruns_total: number | null;
+  current: CurrentTrial[];
+  trail: TrailStep[];
+  started_at: string;
+  finished_at: string | null;
+  est_minutes: number | null;
+  error: string | null;
+  has_report: boolean;
+}

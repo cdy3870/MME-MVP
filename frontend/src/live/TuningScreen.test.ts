@@ -1,0 +1,41 @@
+import { describe, expect, it } from "vitest";
+import { TUNING_EXAMPLES } from "../tuning-examples";
+import type { TuningStatus } from "./tuning-types";
+
+const study = (over: Partial<TuningStatus>): TuningStatus => ({
+  id: "s1", plan_id: "p1", component: "support-bot", model: "Qwen/Qwen3-8B", executor: "demo", state: "running",
+  phase: "rules", trials_done: 4, trials_total: 20, reruns_done: null, reruns_total: null,
+  current: [{ trial: 5, kind: "rule", label: "raise max_num_seqs", params: { max_num_seqs: 128 } }],
+  trail: TUNING_EXAMPLES[0]!.report.decision_trail.slice(0, 1), started_at: "2026-12-16T00:00:00Z",
+  finished_at: null, est_minutes: 182, error: null, has_report: false, ...over,
+});
+
+async function render(s: TuningStatus): Promise<string> {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { TuningScreen } = await import("./TuningScreen");
+  return renderToStaticMarkup(createElement(TuningScreen, { study: s, onViewReport: () => {} }));
+}
+
+describe("TuningScreen", () => {
+  it("shows the phase, the trial on the GPU and the trail so far", async () => {
+    const html = await render(study({}));
+    expect(html).toContain("Verifying the plan on a GPU");
+    expect(html).toContain("● Diagnosis");
+    expect(html).toContain("✓ Your starting point");
+    expect(html).toContain("trial 5</strong>, raise max_num_seqs");
+    expect(html).toContain("max_num_seqs 128");
+    expect(html).toContain("Diagnosis so far");
+    expect(html).toContain("Demo mode");
+    expect(html).not.toContain("View the tuning report");
+  });
+
+  it("offers the report when done, and the reason when it failed", async () => {
+    expect(await render(study({ state: "done", phase: "done", has_report: true, current: [], finished_at: "2026-12-16T03:00:00Z" }))).toContain(
+      "View the tuning report",
+    );
+    const failed = await render(study({ state: "failed", error: "The tuner stopped (exit code 3) without a report.", current: [] }));
+    expect(failed).toContain("The study failed");
+    expect(failed).toContain("exit code 3");
+  });
+});

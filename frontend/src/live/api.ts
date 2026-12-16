@@ -6,6 +6,7 @@ import type { Report } from "../../../ts/report.v0";
 import type { ProviderStatus, RunRequest, RunStatus, RunSummary, UploadInfo } from "./api-types";
 import type { GpuReport, GpuReportInfo } from "./gpu-types";
 import type { SelfHostedModel, ServingPlan, ServingPlanInfo, ServingPlanRequest } from "./plan-types";
+import type { TuningExecutorInfo, TuningReport, TuningRequest, TuningStatus } from "./tuning-types";
 
 /** A failed request. `message` is the server's `detail`, already worded for the user. */
 export class ApiError extends Error {
@@ -125,3 +126,26 @@ export const getServingPlan = (id: string): Promise<ServingPlan> => request(`/ap
 
 /** DELETE /api/serving-plans/{id} (its replay workload with it). */
 export const deleteServingPlan = (id: string): Promise<void> => request(`/api/serving-plans/${id}`, { method: "DELETE" });
+
+// --- MOD-139: tuning studies --------------------------------------------------------------------
+
+/** GET /api/tuning/executor: can this server run a study, and where (a GPU here, or a demo). */
+export const getTuningExecutor = (): Promise<TuningExecutorInfo> => request("/api/tuning/executor");
+
+/** POST /api/tuning: start verifying a plan on a GPU. */
+export const startTuning = (body: TuningRequest): Promise<TuningStatus> => request("/api/tuning", post(body));
+
+/** GET /api/tuning: every study, newest first. */
+export const listTunings = (): Promise<TuningStatus[]> => request("/api/tuning");
+
+/** GET /api/tuning/{id}: phase, trials, the trial running, the decision trail so far. */
+export const getTuning = (id: string): Promise<TuningStatus> => request(`/api/tuning/${id}`);
+
+/** POST /api/tuning/{id}/cancel. */
+export const cancelTuning = (id: string): Promise<TuningStatus> => request(`/api/tuning/${id}/cancel`, post());
+
+/** GET /api/tuning/{id}/report: the tuning report, once the study has one. */
+export const getTuningReport = (id: string): Promise<TuningReport> => request(`/api/tuning/${id}/report`);
+
+/** DELETE /api/tuning/{id}. */
+export const deleteTuning = (id: string): Promise<void> => request(`/api/tuning/${id}`, { method: "DELETE" });
