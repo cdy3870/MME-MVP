@@ -211,3 +211,43 @@ def test_the_bundled_example_matches_what_build_writes(tmp_path):
     assert bundled["schema_version"] == fresh["schema_version"]
     assert set(bundled["recommendation"]) == set(fresh["recommendation"])
     assert set(bundled["recommendation"]["settings"][0]) == set(fresh["recommendation"]["settings"][0])
+
+
+def test_progress_file_follows_the_study(tmp_path, monkeypatch):
+    """MME (MOD-139): with AUTO_TUNE_PROGRESS_FILE, the study keeps a progress file current."""
+    from auto_tune_vllm.reporting import progress
+
+    path = tmp_path / "progress.json"
+    monkeypatch.setenv(progress.ENV, str(path))
+    seen = []
+    original = progress.write
+
+    def spy(p, doc):
+        seen.append((doc["phase"], doc["trials_done"], [c["kind"] for c in doc["current"]], len(doc["trail"])))
+        original(p, doc)
+
+    monkeypatch.setattr(progress, "write", spy)
+    config = _config(tmp_path)
+    StudyController(backend=SimulatedGpu(), study=optuna.create_study(direction="maximize"), config=config).run_optimization(
+        max_concurrent_trials=1, poll_interval=0
+    )
+    phases = [s[0] for s in seen]
+    assert phases[0] == "baselines" and phases[-1] == "done"
+    assert "starting points" in phases and "rules" in phases and "search" in phases
+    assert phases.index("starting points") < phases.index("rules") < phases.index("search")
+    assert any("rule" in kinds for _, _, kinds, _ in seen)  # a rule trial seen running
+    final = json.loads(path.read_text())
+    assert final["phase"] == "done" and final["trials_total"] == 8 and len(final["trail"]) == 2
+    assert final["updated_at"]
+
+
+def test_no_progress_file_without_the_setting(tmp_path, monkeypatch):
+    from auto_tune_vllm.reporting import progress
+
+    monkeypatch.delenv(progress.ENV, raising=False)
+    calls = []
+    monkeypatch.setattr(progress, "write", lambda *a: calls.append(a))
+    StudyController(backend=SimulatedGpu(), study=optuna.create_study(direction="maximize"), config=_config(tmp_path)).run_optimization(
+        max_concurrent_trials=1, poll_interval=0
+    )
+    assert calls == []

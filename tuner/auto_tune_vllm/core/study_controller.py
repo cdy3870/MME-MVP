@@ -38,6 +38,8 @@ from .starting_points import enqueue_starting_points
 from . import confirmation
 # MME (MOD-137): diagnosis-driven rule trials (diagnosis/planner.py).
 from ..diagnosis.planner import RULE, RULE_PARENT, RULE_VERDICT, FROZEN, Planner, noise_from_baselines
+# MME (MOD-139): live progress for the UI (reporting/progress.py).
+from ..reporting import progress
 from .storage.postgres_utils import (
     create_database_if_not_exists,
     verify_database_connection,
@@ -549,8 +551,10 @@ class StudyController:
         )
 
         try:
+            self._progress_total = total_trials  # MME (MOD-139): live progress
             # Run baseline trials first if configured
             if self.config.baseline and self.config.baseline.enabled:
+                self._write_progress("baselines")
                 self._run_baseline_trials()
 
             # MME: then the fixed starting points (e.g. GPU-15's settings), which the
@@ -592,6 +596,7 @@ class StudyController:
                             f"trials completed"
                         )
 
+                self._write_progress()  # MME (MOD-139)
                 # Sleep before next poll cycle
                 time.sleep(poll_interval)
 
@@ -640,6 +645,7 @@ class StudyController:
             if confirmation_config is not None and confirmation_config.enabled:
                 self._run_confirmation()
 
+            self._write_progress("done")  # MME (MOD-139)
             logger.info(f"Optimization completed: {self.completed_trials} trials")
             return self.study
 
@@ -748,6 +754,7 @@ class StudyController:
                 self.active_trials[trial_config.trial_id] = job_handle
                 if RULE in trial.user_attrs:  # MME (MOD-137): wait for its verdict
                     self.rule_trial = trial.number
+                self._write_progress()  # MME (MOD-139): show the trial as soon as it starts
 
                 logger.info(
                     "Submitted trial %d with parameters: %s", trial.number, trial.params
@@ -826,6 +833,37 @@ class StudyController:
                 logger.error(f"Failed to report trial {trial_id} to Optuna: {e}")
 
         return optimization_completed_count
+
+    # --- MME (MOD-139): live progress --------------------------------------------------------
+
+    def _write_progress(self, phase: str | None = None, reruns: tuple[int, int] | None = None) -> None:
+        """Rewrite the progress file (reporting/progress.py), when one was asked for. Never
+        fails the study: a progress problem is logged and ignored."""
+        path = progress.path_from_env()
+        if path is None:
+            return
+        try:
+            current = [progress.current_trial(t) for t in self.trial_objects.values()]
+            if phase is None:
+                if any(c["kind"] == "starting point" for c in current):
+                    phase = "starting points"
+                elif getattr(self, "planner", None) is not None and not self.rule_phase_over:
+                    phase = "rules"
+                else:
+                    phase = "search"
+            from ..reporting.decision_trail import trail
+
+            progress.write(path, {
+                "phase": phase,
+                "trials_done": self.completed_trials,
+                "trials_total": getattr(self, "_progress_total", None),
+                "reruns_done": reruns[0] if reruns else None,
+                "reruns_total": reruns[1] if reruns else None,
+                "current": current,
+                "trail": [row.__dict__ for row in trail(self.study)],
+            })  # fmt: skip
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Could not write the progress file %s: %s", path, e)
 
     # --- MME (MOD-137): rule phase -------------------------------------------------------
 
@@ -943,6 +981,7 @@ class StudyController:
             trial.set_user_attr("confirmation_source_trial", rerun.source_trial)
             trial.set_user_attr("confirmation_parameters", rerun.parameters)
             self.trial_objects[trial.number] = trial
+            self._write_progress("confirmation", reruns=(index, len(reruns)))  # MME (MOD-139)
             trial_config = TrialConfig(
                 study_name=self.config.study_name,
                 trial_id=f"confirm_{index}_trial_{rerun.source_trial}",

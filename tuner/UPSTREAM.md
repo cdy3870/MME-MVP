@@ -81,3 +81,6 @@ and this list records what changed.
 | `auto_tune_vllm/reporting/tuning_report.py` | New (MOD-139). `tuning_report.json` (schema "tuning-v0"), written with results.md: everything the UI's tuning report shows, including where each recommended setting came from. |
 | `auto_tune_vllm/reporting/results_table.py` | Also writes `tuning_report.json`. |
 | `scripts/make_example_tuning_report.py` | New (MOD-139). The frontend's example tuning report, from the simulated-GPU study. |
+| `auto_tune_vllm/reporting/progress.py` | New (MOD-139). Live progress file (phase, trials, running trial, decision trail), written atomically. |
+| `auto_tune_vllm/core/study_controller.py` | Writes the progress file (when `AUTO_TUNE_PROGRESS_FILE` is set) at each phase change, on each submit and after each poll. |
+| `auto_tune_vllm/cli/main.py` | `optimize --progress-file`. |

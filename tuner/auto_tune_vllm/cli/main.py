@@ -149,9 +149,18 @@ def optimize_command(
     conda_env: Optional[str] = typer.Option(
         None, "--conda-env", help="Conda environment name for Ray workers"
     ),
+    progress_file: Optional[str] = typer.Option(  # MME (MOD-139)
+        None, "--progress-file", help="Keep this JSON file updated with the study's phase, trials and decision trail"
+    ),
 ):
     """Run optimization study."""
     setup_logging(verbose)
+    if progress_file:  # MME (MOD-139): read by StudyController (reporting/progress.py)
+        import os
+
+        from ..reporting.progress import ENV
+
+        os.environ[ENV] = progress_file
 
     # Validate Python environment options for Ray backend (exactly one required)
     python_env_options = [python_executable, venv_path, conda_env]
