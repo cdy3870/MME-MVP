@@ -56,6 +56,15 @@ from migration_eval.gpu.samples import (
     resolve_fields,
 )
 from migration_eval.gpu.snapshot import take_snapshot
+from migration_eval.gpu.vllm_metrics import (
+    REQUEST_TIMEOUT_S as VLLM_TIMEOUT_S,
+    VllmMetricsSampler,
+    apply_versions,
+    http_fetch,
+    plan_sources,
+    probe,
+    settings_from_metrics,
+)
 from migration_eval.keys import MissingKeys, read_keys
 from migration_eval.models import CallRecord, Report
 from migration_eval.profile import build_profile, records_for_component
@@ -182,11 +191,21 @@ def gpu_capture_command(
     no_input: bool = typer.Option(
         False, "--no-input", help="Don't ask about the serving engine when no vLLM process is found."
     ),
+    vllm_url: list[str] = typer.Option(
+        [], "--vllm-url", help="Read vLLM's /metrics here instead of the address in its launch flags (e.g. a container's mapped port). Repeat for several servers."
+    ),
+    no_vllm_metrics: bool = typer.Option(
+        False, "--no-vllm-metrics", help="Read vLLM's launch flags but don't call its /metrics or /version."
+    ),
 ) -> None:
     """Sample this machine's GPUs with nvidia-smi and write gpu_profile.json (GPU-1).
 
     Run it on the GPU machine during normal traffic. Ctrl-C stops early and still writes what
     was collected. `export` includes the profile.
+
+    When vLLM is running, its launch flags are read from the process list and its /metrics is
+    sampled on the same interval as the GPUs (GPU-14). If a server can't be reached the capture
+    carries on without its metrics, and the report says so.
     """
     try:
         ticks = planned_ticks(interval, duration)
@@ -217,10 +236,26 @@ def gpu_capture_command(
     if not_found:
         typer.echo(f"Not installed here, skipped: {', '.join(not_found)}.")
 
-    serving = collect_serving_settings(run_system_command, typer.prompt, interactive=not no_input)
+    # With --vllm-url the server is known even when `ps` can't see it, so don't ask GPU-4's questions.
+    serving = collect_serving_settings(run_system_command, typer.prompt, interactive=not no_input and not vllm_url)
+    vllm_sources = plan_sources(serving, vllm_url, enabled=not no_vllm_metrics)
+    vllm_client = httpx.Client(timeout=VLLM_TIMEOUT_S)
+    fetch = http_fetch(vllm_client)
+    for source in vllm_sources:
+        probe(source, fetch, lambda: datetime.now(timezone.utc))
+    apply_versions(serving, vllm_sources)
+    if vllm_url and not any(s.source == "vllm-process" for s in serving):
+        serving.extend(settings_from_metrics(source) for source in vllm_sources if source.status == "ok")
     for s in serving:
         where = f" (pid {s.pid})" if s.pid else ""
-        typer.echo(f"Serving: {s.engine}{where}" + (f", model {s.model}" if s.model else ""))
+        version = f" {s.version}" if s.version else ""
+        typer.echo(f"Serving: {s.engine}{version}{where}" + (f", model {s.model}" if s.model else ""))
+    for source in vllm_sources:
+        if source.status == "ok":
+            typer.echo(f"vLLM metrics: sampling {source.url}/metrics")
+        elif source.status == "unreachable":
+            typer.echo(f"Warning: vLLM metrics at {source.url}/metrics couldn't be read ({source.error}); continuing without them. "
+                       "If the server listens elsewhere, pass --vllm-url.", err=True)  # fmt: skip
 
     if whole_seconds(interval) != interval:
         typer.echo(f"Note: CPU sampling (mpstat, pidstat) uses whole seconds, so every {whole_seconds(interval)}s.")
@@ -232,8 +267,14 @@ def gpu_capture_command(
     cpu_ticks = max(1, int(duration // whole_seconds(interval)))
     sampler = CpuSampler(interval, cpu_ticks)
     sampler.start()
+    vllm_sampler = VllmMetricsSampler(vllm_sources, interval, fetch)
+    vllm_sampler.start()
     started_at = datetime.now(timezone.utc)
-    result = collect(run, interval, duration, fields=fields, on_tick=progress)
+    try:
+        result = collect(run, interval, duration, fields=fields, on_tick=progress)
+    finally:
+        vllm_sampler.stop()
+        vllm_client.close()
     ended_at = datetime.now(timezone.utc)
     typer.echo("")
 
@@ -277,6 +318,7 @@ def gpu_capture_command(
         process_samples=process_samples,
         serving=serving,
         idle_warning=idle_warning,
+        vllm_metrics=vllm_sources,
     )
     write_profile(profile, out)
     typer.echo(f"Wrote {out}")
@@ -319,6 +361,13 @@ def gpu_import_command(
         f"{len(profile.samples)} samples from {settings.started_at:%Y-%m-%d %H:%M:%S} to "
         f"{settings.ended_at:%H:%M:%S}, every {settings.interval_s:g}s."
     )
+    for s in profile.serving:
+        where = f" (pid {s.pid})" if s.pid else ""
+        version = f" {s.version}" if s.version else ""
+        typer.echo(f"Serving: {s.engine}{version}{where}" + (f", model {s.model}" if s.model else ""))
+    for source in profile.vllm_metrics:
+        failed = f", {source.ticks_failed} unreadable" if source.ticks_failed else ""
+        typer.echo(f"vLLM metrics: {len(source.samples)} readings from {source.url.removeprefix('file:')}{failed}")
     missing = missing_pieces(profile)
     if missing:
         typer.echo(f"Not included: {', '.join(missing)}.")
@@ -372,6 +421,94 @@ def gpu_report_command(
     else:
         out.write_text(text + "\n", encoding="utf-8")
         typer.echo(f"Wrote {out}")
+
+
+@gpu_app.command("size")
+def gpu_size_command(
+    records_path: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True, help="Recorder logs (v0 JSONL)."),
+    component: str = typer.Option(..., "--component", "-c", help="The component to size."),
+    model_config: Path = typer.Option(..., "--model-config", exists=True, dir_okay=False, help="The target model's config.json."),
+    model_name: str = typer.Option(..., "--model", help="The target model, e.g. Qwen/Qwen3-8B."),
+    parameters_b: float = typer.Option(..., "--parameters-b", help="The model's parameter count, in billions."),
+    bytes_per_parameter: float = typer.Option(2.0, "--bytes-per-parameter", help="2 for BF16, 1 for FP8 weights."),
+    report_path: Path | None = typer.Option(None, "--report", exists=True, dir_okay=False, help="report.json from `migration-eval run`: the incumbent's latency and cost."),
+    cache_dir: Path | None = typer.Option(None, "--cache-dir", exists=True, file_okay=False, help="The run's result cache, for the target model's own token counts."),
+    target_provider: str | None = typer.Option(None, "--target-provider", help="The provider the run called the target model on (with --cache-dir)."),
+    tokenizer_name: str | None = typer.Option(None, "--tokenizer", help="Hugging Face id or path of the target's tokenizer (needs `transformers`)."),
+    gpu_profile_path: Path | None = typer.Option(None, "--gpu-profile", exists=True, dir_okay=False, help="gpu_profile.json: size on the partner's own GPUs."),
+    prices_path: Path = typer.Option(DEFAULT_PRICES_PATH, "--prices", exists=True, dir_okay=False, help="GPU price list (GPU-10)."),
+    max_monthly_cost: float | None = typer.Option(None, "--max-monthly-cost", help="Leave out GPU setups costing more per month (USD)."),
+    latency_slack: float = typer.Option(1.0, "--latency-slack", help="The study's p95 latency limit is the incumbent's times this."),
+    replay_sample: int = typer.Option(0, "--replay-sample", help="Also write workload.jsonl: this many recorded requests for the tuner's replay benchmark (partner data)."),
+    replay_speed: float | None = typer.Option(None, "--replay-speed", help="Logged gaps divided by this. Default: the sample's span fits in 5 minutes."),
+    out: Path = typer.Option(Path("serving_plan"), "--out", "-o", help="Directory for sizing.json, context.json, study_inputs.yaml, plan.md (and workload.jsonl)."),
+) -> None:
+    """Size a self-hosted vLLM deployment for a component and write the tuner's inputs (MOD-137).
+
+    Reads the recorded traffic, the target model's config and the GPU prices; with --report,
+    the incumbent's latency becomes the study's limit and its cost the comparison. Writes
+    estimates only: `auto-tune-vllm optimize` with study_inputs.yaml merged into a study
+    config measures them.
+    """
+    import json as _json
+
+    import yaml as _yaml
+
+    from migration_eval.cache import ResultCache
+    from migration_eval.gpu.sizing import ModelFacts, Targets, counts_from_cache, load_tokenizer, plan_markdown, plan_study
+    from migration_eval.models.report import Report
+
+    if (cache_dir is None) != (target_provider is None):
+        raise typer.BadParameter("pass both or neither", param_hint="--cache-dir/--target-provider")
+    try:
+        loaded = load_records(records_path)
+        prices = load_prices(prices_path)
+        profile = read_profile(gpu_profile_path) if gpu_profile_path is not None else None
+    except FileRejected as rejected:
+        _reject(rejected)
+    records = records_for_component(loaded, component)
+    if not records:
+        typer.echo(f"No records for component {component!r}.", err=True)
+        raise typer.Exit(1)
+    model = ModelFacts.from_hf_config(
+        model_name, _json.loads(model_config.read_text()), parameters_b, bytes_per_parameter
+    )
+    report = Report.model_validate_json(report_path.read_text()) if report_path is not None else None
+    run_counts = (
+        counts_from_cache(records, ResultCache(cache_dir), target_provider, model_name)
+        if cache_dir is not None else None
+    )  # fmt: skip
+    try:
+        tokenizer = load_tokenizer(tokenizer_name) if tokenizer_name else None
+        plan = plan_study(
+            records, component, model, prices,
+            tokenizer=tokenizer, run_counts=run_counts, report=report, gpu_profile=profile,
+            targets=Targets(max_monthly_cost_usd=max_monthly_cost), latency_slack=latency_slack,
+            context_path=str((out / "context.json").resolve()),
+            replay_sample=replay_sample, replay_speed=replay_speed,
+            workload_path=str((out / "workload.jsonl").resolve()),
+        )  # fmt: skip
+    except (RuntimeError, ValueError) as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(1)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "sizing.json").write_text(plan.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    (out / "context.json").write_text(_json.dumps(plan.context, indent=2) + "\n", encoding="utf-8")
+    (out / "study_inputs.yaml").write_text(
+        "# Merge into a tuner study config (tuner/examples/). From `migration-eval gpu size`.\n"
+        + _yaml.safe_dump(plan.study_inputs, sort_keys=False),
+        encoding="utf-8",
+    )
+    (out / "plan.md").write_text(plan_markdown(plan), encoding="utf-8")
+    if plan.workload is not None:
+        # Partner data: readable by the owner only, like the result cache.
+        workload_file = out / "workload.jsonl"
+        with open(os.open(workload_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            for item in plan.workload.items:
+                f.write(_json.dumps(item, ensure_ascii=False) + "\n")
+        typer.echo(f"Wrote {workload_file}: {len(plan.workload.items)} requests at speed {plan.workload.speed:g} (partner data: don't commit it)")
+    typer.echo(plan_markdown(plan))
+    typer.echo(f"Wrote {out}/: sizing.json, context.json, study_inputs.yaml, plan.md")
 
 
 @app.command("run")
@@ -555,6 +692,8 @@ def serve_command(
     job_definition: str | None = typer.Option(None, "--job-definition", help="With --executor batch: default mme-worker-<partner>."),
     region: str | None = typer.Option(None, "--region", help="With --executor batch: AWS region (default: your AWS config)."),
     run_timeout: int = typer.Option(3600, "--run-timeout", help="With --executor batch: seconds a run may take before Batch stops it (min 60)."),
+    tuner: str | None = typer.Option(None, "--tuner", help='MOD-139: run tuning studies on this machine\'s GPU with this command, e.g. "auto-tune-vllm" (its own environment, with AUTO_TUNE_VLLM_PYTHON set).'),
+    tuner_demo: bool = typer.Option(False, "--tuner-demo", help="MOD-139: play an example tuning study back instead of running one (no GPU needed)."),
 ) -> None:
     """Start the local server and UI: upload an export, run an evaluation, read the report.
 
@@ -598,8 +737,25 @@ def serve_command(
         s = batch.settings
         typer.echo(f"Runs go to AWS Batch: queue {s.queue}, job definition {s.job_definition}, results in s3://{s.bucket}/{s.runs_prefix}/")
 
+    if tuner and tuner_demo:
+        raise typer.BadParameter("pass one of --tuner and --tuner-demo", param_hint="--tuner")
+    tuning_executor = None
+    if tuner:
+        import shlex
+
+        from migration_eval.server.tuning import LocalTuner
+
+        tuning_executor = LocalTuner(shlex.split(tuner))
+        typer.echo(f"Tuning studies run on this machine: {tuner}")
+    elif tuner_demo:
+        from migration_eval.server.tuning import DemoTuner
+
+        example = Path(__file__).resolve().parents[2] / "schema" / "examples" / "tuning" / "simulated_rule_phase.json"
+        tuning_executor = DemoTuner(example)
+        typer.echo("Tuning studies are a demo: an example is played back, nothing runs on a GPU.")
+
     dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-    app_ = create_app(data_dir, catalog, frontend_dist=dist if dist.exists() else None, batch=batch)
+    app_ = create_app(data_dir, catalog, frontend_dist=dist if dist.exists() else None, batch=batch, tuner=tuning_executor)
 
     if batch is not None:
         typer.echo(f"Provider keys come from the Secrets Manager secret {batch.settings.keys_secret_id or '(none set in the job definition)'}")

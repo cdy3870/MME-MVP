@@ -11,8 +11,8 @@ scripted captures.
 
 The configuration recommendations (GPU-6) compare against these settings. A flag that wasn't
 passed is stored as None, meaning "the engine's default". Defaults change between vLLM
-versions (prefix caching, for one), so the version matters: GPU-11's /version request is the
-reliable source; until then it may be None.
+versions (prefix caching, for one), so the version matters: `gpu capture` fills it from the
+server's /version (GPU-14, vllm_metrics.py), and it stays None when that can't be read.
 
 Command lines can carry secrets (vLLM's --api-key, tokens in env-style args). Redact them
 before anything is stored or printed.
@@ -32,6 +32,9 @@ from migration_eval.gpu.commands import CommandRunner
 PS_ARGS = ("ps", "-eo", "pid=,args=")
 VLLM_MARKERS = ("vllm serve", "vllm.entrypoints.openai.api_server", "vllm.entrypoints.api_server")
 SECRET_FLAG_WORDS = ("key", "token", "secret", "password")
+# A shell that launched vLLM (`sh -c "vllm serve ..."` in a container entrypoint or a systemd unit)
+# has the server's command line in its own; its child is the server, so the shell is skipped.
+SHELLS = ("sh", "bash", "dash", "zsh", "ash", "ksh")
 REDACTED = "<redacted>"
 
 # vLLM flag -> ServingSettings field. Booleans also accept the --no-<flag> form.
@@ -60,7 +63,10 @@ _FLOAT_FIELDS = {"gpu_memory_utilization"}
 
 class ServingSettings(BaseModel):
     engine: str  # "vllm", or what the partner typed: "sglang", "tgi", "triton", ...
-    source: Literal["vllm-process", "asked"]
+    # vllm-process: launch flags read from `ps`; vllm-metrics: a --vllm-url server `ps` can't see,
+    # filled from what it reports (GPU-14, `vllm_metrics.settings_from_metrics`); asked: GPU-4's questions;
+    # sized: recommended by static sizing (MOD-137, `sizing.size_serving`).
+    source: Literal["vllm-process", "vllm-metrics", "asked", "sized"]
     version: str | None = None
     pid: int | None = None
     command_line: str | None = None  # redacted
@@ -127,7 +133,8 @@ def find_vllm_processes(run: CommandRunner) -> list[tuple[int, list[str]]]:
     """(pid, argv) for each process whose command line contains a VLLM_MARKERS entry.
 
     Run PS_ARGS; each line is "<pid> <args>". Split args with shlex. Skip this CLI's own
-    process and anything that is just a `grep`. `ps` missing (Windows) -> []. vLLM's API
+    process, anything that is just a `grep`, and shells (SHELLS) whose script starts vLLM.
+    `ps` missing (Windows) -> []. vLLM's API
     server can spawn worker processes with the same command line: keep the parent only
     (lowest pid among identical command lines).
     """
@@ -145,7 +152,7 @@ def find_vllm_processes(run: CommandRunner) -> list[tuple[int, list[str]]]:
         if pid == own_pid or not any(marker in args for marker in VLLM_MARKERS):
             continue
         argv = _split(args)
-        if not argv or os.path.basename(argv[0]) in ("grep", "egrep", "rg"):
+        if not argv or os.path.basename(argv[0]) in ("grep", "egrep", "rg", *SHELLS):
             continue
         if args not in by_command or pid < by_command[args]:
             by_command[args] = pid

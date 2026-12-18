@@ -5,6 +5,8 @@
 import type { Report } from "../../../ts/report.v0";
 import type { ProviderStatus, RunRequest, RunStatus, RunSummary, UploadInfo } from "./api-types";
 import type { GpuReport, GpuReportInfo } from "./gpu-types";
+import type { SelfHostedModel, ServingPlan, ServingPlanInfo, ServingPlanRequest } from "./plan-types";
+import type { TuningExecutorInfo, TuningReport, TuningRequest, TuningStatus } from "./tuning-types";
 
 /** A failed request. `message` is the server's `detail`, already worded for the user. */
 export class ApiError extends Error {
@@ -106,3 +108,44 @@ export const getGpuReport = (id: string): Promise<GpuReport> => request(`/api/gp
 
 /** DELETE /api/gpu/reports/{id}. */
 export const deleteGpuReport = (id: string): Promise<void> => request(`/api/gpu/reports/${id}`, { method: "DELETE" });
+
+// --- MOD-139: self-hosting plans ---------------------------------------------------------------
+
+/** GET /api/self-hosted-models; with a run, each model carries the run's verdict on it. */
+export const listSelfHostedModels = (runId?: string): Promise<SelfHostedModel[]> =>
+  request(`/api/self-hosted-models${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`);
+
+/** POST /api/serving-plans: size a self-hosted deployment and store the plan. */
+export const createServingPlan = (body: ServingPlanRequest): Promise<ServingPlanInfo> => request("/api/serving-plans", post(body));
+
+/** GET /api/serving-plans: stored plans, newest first. */
+export const listServingPlans = (): Promise<ServingPlanInfo[]> => request("/api/serving-plans");
+
+/** GET /api/serving-plans/{id}. */
+export const getServingPlan = (id: string): Promise<ServingPlan> => request(`/api/serving-plans/${id}`);
+
+/** DELETE /api/serving-plans/{id} (its replay workload with it). */
+export const deleteServingPlan = (id: string): Promise<void> => request(`/api/serving-plans/${id}`, { method: "DELETE" });
+
+// --- MOD-139: tuning studies --------------------------------------------------------------------
+
+/** GET /api/tuning/executor: can this server run a study, and where (a GPU here, or a demo). */
+export const getTuningExecutor = (): Promise<TuningExecutorInfo> => request("/api/tuning/executor");
+
+/** POST /api/tuning: start verifying a plan on a GPU. */
+export const startTuning = (body: TuningRequest): Promise<TuningStatus> => request("/api/tuning", post(body));
+
+/** GET /api/tuning: every study, newest first. */
+export const listTunings = (): Promise<TuningStatus[]> => request("/api/tuning");
+
+/** GET /api/tuning/{id}: phase, trials, the trial running, the decision trail so far. */
+export const getTuning = (id: string): Promise<TuningStatus> => request(`/api/tuning/${id}`);
+
+/** POST /api/tuning/{id}/cancel. */
+export const cancelTuning = (id: string): Promise<TuningStatus> => request(`/api/tuning/${id}/cancel`, post());
+
+/** GET /api/tuning/{id}/report: the tuning report, once the study has one. */
+export const getTuningReport = (id: string): Promise<TuningReport> => request(`/api/tuning/${id}/report`);
+
+/** DELETE /api/tuning/{id}. */
+export const deleteTuning = (id: string): Promise<void> => request(`/api/tuning/${id}`, { method: "DELETE" });

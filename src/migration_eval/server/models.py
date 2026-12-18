@@ -12,6 +12,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from migration_eval.gpu.labels import Estimate
+from migration_eval.gpu.sizing import StudyPlan
+
 RunState = Literal["queued", "running", "cancelling", "done", "failed", "cancelled"]
 Tier = Literal["smoke", "full"]
 
@@ -105,3 +108,96 @@ class GpuReportInfo(ApiModel):
     recommendations: int
     has_costs: bool
     upload_id: str | None = None  # the export whose token counts priced cost per million tokens, if one was picked
+
+
+# --- MOD-139: self-hosting plans (static sizing; tuning comes later) -----------------------
+
+
+class SelfHostedModel(ApiModel):
+    """An open-weight model a plan can be made for (catalog/self_hosted_models.yaml)."""
+
+    model: str  # Hugging Face id, e.g. "Qwen/Qwen3-8B"
+    parameters_b: float
+    max_context: int
+    # With ?run_id=: the run's verdict on this model when it was one of the run's candidates
+    # (e.g. served by an API provider), so the screen can say whether swapping is safe.
+    run_candidate: str | None = None  # "together/Qwen/Qwen3-8B"
+    run_verdict: str | None = None  # safe_to_swap, swap_with_caveats, do_not_swap, insufficient_data
+    run_agreement: float | None = None
+
+
+class ServingPlanRequest(ApiModel):
+    upload_id: str
+    component: str
+    model: str  # one of the self-hosted models
+    run_id: str | None = None  # the migration-eval run: today's latency and cost, verdict on the model
+    gpu_report_id: str | None = None  # the partner's own GPUs and current vLLM settings
+    max_monthly_cost_usd: float | None = Field(default=None, gt=0)
+    latency_slack: float = Field(default=1.0, ge=0.5, le=5)  # the tuning limit: today's p95 x this
+    replay_sample: int = Field(default=500, ge=0, le=5000)  # requests kept for the tuning replay
+
+
+class ServingPlanInfo(ApiModel):
+    """One row of the list of plans."""
+
+    id: str
+    created_at: datetime
+    upload_id: str
+    component: str
+    model: str
+    run_id: str | None = None
+    gpu_report_id: str | None = None
+    gpu: str | None = None  # "L40 48GB"; None when nothing priced fits
+    gpu_count: int | None = None
+    monthly_cost: Estimate | None = None
+    monthly_savings: Estimate | None = None  # against today's bill, with a run
+    incumbent: str | None = None  # "openai/gpt-4o", with a run
+    replay_requests: int = 0  # requests kept for the tuning replay
+
+
+class ServingPlan(ApiModel):
+    info: ServingPlanInfo
+    plan: StudyPlan
+
+
+# --- MOD-139: tuning studies ------------------------------------------------------------------
+
+TuningState = Literal["running", "cancelling", "done", "failed", "cancelled"]
+
+
+class TuningExecutorInfo(ApiModel):
+    """Whether this server can run a tuning study, and where."""
+
+    available: bool
+    kind: Literal["local", "demo"] | None = None
+    note: str
+
+
+class TuningRequest(ApiModel):
+    plan_id: str
+    n_trials: int = Field(default=20, ge=6, le=100)  # includes the 2 baseline runs
+    max_rule_trials: int = Field(default=10, ge=0, le=50)
+    # The UI sets this only after the user has seen that the plan's recorded prompts will be
+    # replayed on our GPU, as RunRequest.confirmed does for sending prompts to providers.
+    confirmed: bool
+
+
+class TuningStatus(ApiModel):
+    id: str
+    plan_id: str
+    component: str
+    model: str
+    executor: Literal["local", "demo"]
+    state: TuningState
+    phase: str | None = None  # baselines, starting points, rules, search, confirmation, done
+    trials_done: int = 0
+    trials_total: int | None = None
+    reruns_done: int | None = None  # during confirmation
+    reruns_total: int | None = None
+    current: list[dict] = []  # the trial(s) running: {trial, kind, label, params}
+    trail: list[dict] = []  # decision trail so far, as in the tuning report
+    started_at: datetime
+    finished_at: datetime | None = None
+    est_minutes: int | None = None  # rough, from the trial count
+    error: str | None = None
+    has_report: bool = False

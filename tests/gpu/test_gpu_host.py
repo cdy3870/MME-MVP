@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from migration_eval.gpu.cpu_samples import parse_mpstat_json, parse_pidstat
-from migration_eval.gpu.host import parse_ibstat, parse_lscpu_json, parse_numactl_hardware
+from migration_eval.gpu.host import find_mps_processes, parse_ibstat, parse_lscpu_json, parse_numactl_hardware
 from migration_eval.gpu.snapshot import parse_nvlink_status
 
 
@@ -129,9 +130,65 @@ def test_parse_mpstat_tolerates_cut_off_output():
     assert [s.cpu for s in samples] == ["all", "0"]
 
 
+# sysstat 12.x (e.g. 12.5.2 on Ubuntu 22.04): -h prints local clock time, not epoch seconds.
+PIDSTAT_CLOCK = """\
+Linux 6.12.115 (gpu01) \t11/16/26 \t_x86_64_\t(6 CPU)
+
+# Time        UID       PID    %usr %system  %guest   %wait    %CPU   CPU  Command
+23:59:59     1000      4242   95.00    3.00    0.00    0.00   98.00     3  python3 -m vllm.entrypoints.openai.api_server --model m
+00:00:00     1000      4242   90.00    3.00    0.00    0.00   93.00     2  python3 -m vllm.entrypoints.openai.api_server --model m
+"""
+PIDSTAT_12H = PIDSTAT_CLOCK.replace("23:59:59  ", "11:59:59 PM").replace("00:00:00  ", "12:00:00 AM")
+
+
+@pytest.mark.parametrize("text", [PIDSTAT_CLOCK, PIDSTAT_12H])
+def test_parse_pidstat_clock_time_rolls_past_midnight(text):
+    start = datetime(2026, 11, 16, 23, 59, 58).astimezone()  # local, like pidstat's output
+    samples = parse_pidstat(text, top_n=1, started_at=start)
+    assert [s.cpu_pct for s in samples] == [98.0, 93.0]
+    assert samples[0].taken_at == datetime(2026, 11, 16, 23, 59, 59).astimezone().astimezone(timezone.utc)
+    assert samples[1].taken_at - samples[0].taken_at == timedelta(seconds=1)
+
+
+def test_parse_pidstat_clock_time_without_start_is_skipped():
+    assert parse_pidstat(PIDSTAT_CLOCK) == []
+
+
 def test_parse_pidstat_keeps_gpu_processes_and_redacts():
     samples = parse_pidstat(PIDSTAT, top_n=0, gpu_pids=frozenset({4242}))
     assert [s.pid for s in samples] == [4242]
     assert samples[0].uses_gpu and samples[0].cpu == 3
     assert "sk-secret" not in samples[0].command
 
+
+
+def _fake_proc(root, processes: dict[str, tuple[bytes, str]]):
+    """processes: pid -> (cmdline, comm), written the way /proc lays them out."""
+    for pid, (cmdline, comm) in processes.items():
+        d = root / pid
+        d.mkdir()
+        (d / "cmdline").write_bytes(cmdline)
+        (d / "comm").write_text(comm + "\n")
+    (root / "self").mkdir()  # not a PID: ignored
+    return str(root)
+
+
+def test_find_mps_processes(tmp_path):
+    proc = _fake_proc(tmp_path, {
+        "1": (b"/sbin/init\0splash\0", "systemd"),
+        "812": (b"nvidia-cuda-mps-control\0-d\0", "nvidia-cuda-mps"),
+        "813": (b"/usr/bin/nvidia-cuda-mps-server\0", "nvidia-cuda-mps"),
+        "900": (b"python\0-m\0vllm.entrypoints.openai.api_server\0", "python"),
+    })
+    assert find_mps_processes(proc) == ["nvidia-cuda-mps-control", "nvidia-cuda-mps-server"]
+
+
+def test_find_mps_processes_none_running_and_no_proc(tmp_path):
+    assert find_mps_processes(_fake_proc(tmp_path, {"1": (b"/sbin/init\0", "systemd")})) == []
+    assert find_mps_processes(str(tmp_path / "missing")) is None
+
+
+def test_find_mps_processes_falls_back_to_comm(tmp_path):
+    # A kernel thread or unreadable cmdline is empty; comm is cut to 15 characters.
+    proc = _fake_proc(tmp_path, {"812": (b"", "nvidia-cuda-mps")})
+    assert find_mps_processes(proc) == ["nvidia-cuda-mps-control"]

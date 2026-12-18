@@ -3,7 +3,8 @@
 Two commands:
 
     nvidia-smi -q -x     XML. GPU model and count, memory total, driver and CUDA version,
-                         PCIe generation and width, power limit (current and max), max clocks, persistence mode.
+                         PCIe generation and width, power limit (current and max), max clocks, persistence mode,
+                         compute mode, MIG mode and MIG instances.
     nvidia-smi topo -m   The GPU-to-GPU link matrix (NV#, PIX, PXB, PHB, NODE, SYS) plus
                          CPU affinity and NUMA affinity columns.
 
@@ -24,6 +25,7 @@ from migration_eval.gpu.nvidia_smi import NvidiaSmiError, Runner
 XML_ARGS = ("-q", "-x")
 TOPO_ARGS = ("topo", "-m")
 NVLINK_ARGS = ("nvlink", "-s")
+COMPUTE_CAP_ARGS = ("--query-gpu=index,compute_cap", "--format=csv,noheader")
 
 
 class GpuInfo(BaseModel):
@@ -43,6 +45,18 @@ class GpuInfo(BaseModel):
     # Persistence mode keeps the driver loaded with no GPU process running, so a new process
     # doesn't pay driver start-up. None when not reported ("N/A" on Windows, which has no such mode).
     persistence_mode: bool | None = None
+    # How processes may share the GPU: "Default" (any number), "Exclusive_Process" (one process;
+    # the usual setting under MPS) or "Prohibited". None when not reported.
+    compute_mode: str | None = None
+    # MIG splits one GPU into isolated instances (A100, H100 and newer). None = the GPU has no MIG
+    # ("N/A"). `mig_mode_pending` differs from `mig_mode` until the GPU is reset.
+    mig_mode: bool | None = None
+    mig_mode_pending: bool | None = None
+    mig_devices: int | None = None  # MIG instances listed; None when the GPU has no MIG
+    # CUDA compute capability, e.g. 8.9 (Ada), 9.0 (Hopper). Decides which kernels and number
+    # formats run natively: FP8 needs 8.9+. From `--query-gpu=index,compute_cap`; None when the
+    # driver doesn't report it (older than 510).
+    compute_capability: float | None = None
 
 
 class Topology(BaseModel):
@@ -144,6 +158,7 @@ def parse_query_xml(xml_text: str) -> tuple[str, str | None, list[GpuInfo]]:
         if uuid is None or memory_total is None:
             raise ValueError(f"GPU {index} has no UUID or memory total")
         link = "pci/pci_gpu_link_info"
+        mig_mode = _enabled(gpu, "mig_mode/current_mig")
         gpus.append(
             GpuInfo(
                 index=index,
@@ -158,6 +173,10 @@ def parse_query_xml(xml_text: str) -> tuple[str, str | None, list[GpuInfo]]:
                 pcie_gen_max=_int(gpu, f"{link}/pcie_gen/max_link_gen"),
                 pcie_width_max=_int(gpu, f"{link}/link_widths/max_link_width"),
                 persistence_mode=_enabled(gpu, "persistence_mode"),
+                compute_mode=_text(gpu, "compute_mode"),
+                mig_mode=mig_mode,
+                mig_mode_pending=_enabled(gpu, "mig_mode/pending_mig"),
+                mig_devices=None if mig_mode is None else len(gpu.findall("mig_devices/mig_device")),
             )
         )
     if not gpus:
@@ -262,6 +281,21 @@ _NVLINK_LINK = re.compile(r"^\s*Link (\d+):\s*(.*)$")
 # --- all of them -------------------------------------------------------------------------------
 
 
+def parse_compute_caps(text: str) -> dict[int, float]:
+    """`--query-gpu=index,compute_cap --format=csv,noheader` -> {index: 8.9}. Lines that
+    don't parse (an old driver's "[N/A]", or anything else) are skipped."""
+    caps: dict[int, float] = {}
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) != 2:
+            continue
+        try:
+            caps[int(parts[0])] = float(parts[1])
+        except ValueError:
+            continue
+    return caps
+
+
 def take_snapshot(run: Runner) -> Snapshot:
     """Run both commands and parse them.
 
@@ -292,6 +326,12 @@ def take_snapshot(run: Runner) -> Snapshot:
         nvlink: dict[int, list[NvLink]] | None = parse_nvlink_status(raw_nvlink)
     except ValueError:
         nvlink = None
+
+    try:
+        caps = parse_compute_caps(run(COMPUTE_CAP_ARGS))
+    except NvidiaSmiError:
+        caps = {}
+    gpus = [g.model_copy(update={"compute_capability": caps.get(g.index)}) for g in gpus]
 
     return Snapshot(
         driver_version=driver_version,

@@ -1,9 +1,13 @@
-"""The host half of the GPU-1 snapshot: CPU, NUMA and InfiniBand.
+"""The host half of the GPU-1 snapshot: CPU, NUMA, InfiniBand and the MPS daemon.
 
     lscpu -J              JSON. CPU model, sockets, cores, threads, NUMA node count.
     numactl --hardware    Text. Per-node CPUs and memory, and the node distance matrix.
     ibstat                Text, only when the machine has InfiniBand. Per-port state and rate.
     ibv_devinfo -v        Text, the same. Kept raw for now; ibstat has what the report needs.
+
+    /proc                 Linux only. Whether NVIDIA's MPS daemon (nvidia-cuda-mps-control) or an MPS
+                          server is running. nvidia-smi lists the server only once a client connects,
+                          and never the control daemon, so the GPU side alone would miss an idle MPS.
 
 numactl and ibstat have no machine-readable output, so, like `topo -m`, parse them by the
 labels they print and keep the raw text (in `commands`) for re-parsing later.
@@ -27,6 +31,8 @@ NUMACTL_ARGS = ("numactl", "--hardware")
 IBSTAT_ARGS = ("ibstat",)
 IBV_DEVINFO_ARGS = ("ibv_devinfo", "-v")
 INFINIBAND_SYSFS = "/sys/class/infiniband"
+PROC = "/proc"
+MPS_PROCESS_NAMES = ("nvidia-cuda-mps-control", "nvidia-cuda-mps-server")
 
 
 class CpuInfo(BaseModel):
@@ -64,6 +70,9 @@ class HostSnapshot(BaseModel):
     cpu: CpuInfo | None = None  # None when lscpu is missing or didn't parse
     numa: Numa | None = None
     infiniband: list[InfinibandPort] | None = None  # None = no InfiniBand found or not readable
+    # MPS processes running (names from MPS_PROCESS_NAMES, each once). [] = no MPS; None = not
+    # checked (no /proc, i.e. not Linux).
+    mps_processes: list[str] | None = None
     commands: list[CommandResult] = []  # every command run, with raw output and status
 
 
@@ -217,8 +226,41 @@ def has_infiniband() -> bool:
         return False
 
 
+def _process_name(pid_dir: str) -> str | None:
+    """The program a process runs: the basename of argv[0], else its comm (cut to 15 characters)."""
+    try:
+        with open(os.path.join(pid_dir, "cmdline"), "rb") as f:
+            argv0 = f.read().split(b"\0", 1)[0].decode(errors="replace")
+        if argv0:
+            return os.path.basename(argv0)
+        with open(os.path.join(pid_dir, "comm")) as f:
+            return f.read().strip() or None
+    except OSError:  # the process exited, or isn't ours to read
+        return None
+
+
+def find_mps_processes(proc: str = PROC) -> list[str] | None:
+    """Which of MPS_PROCESS_NAMES are running, from /proc. None when /proc isn't there.
+
+    comm is cut to 15 characters ("nvidia-cuda-mps" for both), so a process known only by its
+    comm counts as the control daemon, which always runs whenever MPS is on.
+    """
+    try:
+        pids = [d for d in os.listdir(proc) if d.isdigit()]
+    except OSError:
+        return None
+    found = set()
+    for pid in pids:
+        name = _process_name(os.path.join(proc, pid))
+        if name in MPS_PROCESS_NAMES:
+            found.add(name)
+        elif name == "nvidia-cuda-mps":
+            found.add(MPS_PROCESS_NAMES[0])
+    return sorted(found)
+
+
 def take_host_snapshot(run: CommandRunner) -> HostSnapshot:
-    """Run lscpu and numactl, and ibstat / ibv_devinfo when has_infiniband().
+    """Run lscpu and numactl, ibstat / ibv_devinfo when has_infiniband(), and look for MPS.
 
     Nothing here is fatal: a missing command or a parse error leaves that field None. Every
     CommandResult goes into `commands`, so the report can say what was missing and the raw
@@ -249,4 +291,5 @@ def take_host_snapshot(run: CommandRunner) -> HostSnapshot:
             snapshot.infiniband = parse_ibstat(ibstat.stdout) or None
         snapshot.commands.append(run(IBV_DEVINFO_ARGS))
 
+    snapshot.mps_processes = find_mps_processes()
     return snapshot

@@ -1,0 +1,194 @@
+Starting auto-tune-vllm optimization
+Configuration: 
+/tmp/claude-1000/-home-ubuntu/9f125520-d559-4594-872f-6e0aae5af93c/scratchpad/mo
+d136_smoke.yaml
+Backend: local
+Using local execution (single worker, no Ray)
+Using explicit study name: mod136_smoke_a6000 (will fail if study already exists)
+Loaded study: mod136_smoke_a6000
+📄 Saved study config to: optuna_studies/mod136_smoke_a6000/study_config.yaml
+[04:59:23] INFO     Creating TPE sampler                 study_controller.py:459
+                    (n_startup_trials=2, n_trials=3)                            
+[04:59:29] INFO     speculative_decoding enabled (vLLM    study_controller.py:68
+                    0.33.0 >= 0.20)                                             
+/home/ubuntu/MME-MVP/tuner/auto_tune_vllm/core/storage/utils.py:20: FutureWarning: RetryFailedTrialCallback has been deprecated in v4.9.0. This feature will be removed in v6.0.0. See https://github.com/optuna/optuna/releases/tag/v4.9.0. Use `RetryHeartbeatStaleTrialCallback` instead.
+  retry_callback = optuna.storages.RetryFailedTrialCallback(max_retry=0)
+/home/ubuntu/MME-MVP/.venv/lib/python3.12/site-packages/optuna/_deprecated.py:179: ExperimentalWarning: RetryHeartbeatStaleTrialCallback is experimental (supported from v2.8.0). The interface can change in the future.
+  _original_init(self, *args, **kwargs)
+/home/ubuntu/MME-MVP/tuner/auto_tune_vllm/core/storage/utils.py:38: FutureWarning: `failed_trial_callback` has been deprecated in v4.9.0. This feature will be removed in v6.0.0. See https://github.com/optuna/optuna/releases/tag/v4.9.0. Use `heartbeat_stale_trial_callback` instead.
+  return optuna.storages.RDBStorage(
+[04:59:30] INFO     Using SQLITE storage for Optuna      study_controller.py:143
+                    study                                                       
+           INFO     Storage path:                        study_controller.py:145
+                    ./optuna_studies/mod136_smoke_a6000/                        
+                    study.db                                                    
+           INFO     Creating new study with explicit     study_controller.py:153
+                    name: mod136_smoke_a6000 (will fail                         
+                    if exists)                                                  
+[I 2026-12-08 04:59:30,582] A new study created in RDB with name: mod136_smoke_a6000
+           INFO     Created study: mod136_smoke_a6000    study_controller.py:193
+                    with tpe sampler                                            
+           INFO     🔍 Study Name: mod136_smoke_a6000    study_controller.py:197
+                    (use this name for log viewing)                             
+           INFO     📋 File logging enabled. Logs will   study_controller.py:233
+                    be written to:                                              
+                    ./auto-tune-vllm-logs/mod136_smoke_a                        
+                    6000                                                        
+           INFO     📋 View logs with: auto-tune-vllm    study_controller.py:236
+                    logs --study-name mod136_smoke_a6000                        
+                    --log-path                                                  
+                    ./auto-tune-vllm-logs/mod136_smoke_a                        
+                    6000                                                        
+🔍 Study Name: mod136_smoke_a6000
+📋 View logs with: auto-tune-vllm logs --study-name mod136_smoke_a6000 
+--log-path ./auto-tune-vllm-logs/mod136_smoke_a6000
+
+           INFO     Starting optimization: 3 trials, max study_controller.py:542
+                    concurrent: 1                                               
+           INFO     🔄 Running baseline trials...       study_controller.py:1428
+           INFO     Running baseline trial with         study_controller.py:1437
+                    concurrency=64 (repeat 1/2)                                 
+           INFO     Submitted trial                              backends.py:544
+                    baseline_concurrency_64_repeat_0 for local                  
+                    execution                                                   
+           INFO     ⏳ Waiting for baseline trial #0    study_controller.py:1504
+                    (concurrency=64) to complete...                             
+           WARNING  Ray not initialized. Cannot check    trial_controller.py:193
+                    GPU availability.                                           
+           INFO     Environment validation passed on Ray trial_controller.py:198
+                    worker                                                      
+[05:01:18] INFO     GPU capture started (60s) ->               gpu_capture.py:64
+                    /tmp/auto-tune-vllm-local-run/logs/mod136_                  
+                    smoke_a6000/gpu_capture/baseline_concurren                  
+                    cy_64_repeat_0.json                                         
+[05:02:40] INFO     Completed local trial                        backends.py:564
+                    baseline_concurrency_64_repeat_0                            
+           INFO     ✅ Baseline trial #0                study_controller.py:1522
+                    (concurrency=64) completed:                                 
+           INFO        Objectives: [251.26671012348524] study_controller.py:1531
+           INFO     Running baseline trial with         study_controller.py:1437
+                    concurrency=64 (repeat 2/2)                                 
+           INFO     Submitted trial                              backends.py:544
+                    baseline_concurrency_64_repeat_1 for local                  
+                    execution                                                   
+           INFO     ⏳ Waiting for baseline trial #1    study_controller.py:1504
+                    (concurrency=64) to complete...                             
+           WARNING  Ray not initialized. Cannot check    trial_controller.py:193
+                    GPU availability.                                           
+           INFO     Environment validation passed on Ray trial_controller.py:198
+                    worker                                                      
+[05:04:51] INFO     GPU capture started (60s) ->               gpu_capture.py:64
+                    /tmp/auto-tune-vllm-local-run/logs/mod136_                  
+                    smoke_a6000/gpu_capture/baseline_concurren                  
+                    cy_64_repeat_1.json                                         
+[05:06:15] INFO     Completed local trial                        backends.py:564
+                    baseline_concurrency_64_repeat_1                            
+           INFO     ✅ Baseline trial #1                study_controller.py:1522
+                    (concurrency=64) completed:                                 
+           INFO        Objectives: [254.3579059512315]  study_controller.py:1531
+           INFO     ✅ Baseline trials completed        study_controller.py:1593
+           WARNING  Starting point 'gpu15': vLLM default  starting_points.py:220
+                    (not specified): attention_backend,                         
+                    enable_chunked_prefill,                                     
+                    enable_prefix_caching, enforce_eager,                       
+                    kv_cache_dtype, quantization                                
+           WARNING  Starting point 'gpu15': chosen by the starting_points.py:220
+                    sampler: max_model_len                                      
+[05:06:16] INFO     Enqueued starting point 'gpu15':      starting_points.py:229
+                    {'max_num_seqs': 128,                                       
+                    'gpu_memory_utilization': 0.92,                             
+                    'max_num_batched_tokens': 8192,                             
+                    'attention_backend': None,                                  
+                    'enable_chunked_prefill': None,                             
+                    'enable_prefix_caching': None,                              
+                    'enforce_eager': None,                                      
+                    'kv_cache_dtype': 'auto',                                   
+                    'quantization': None}                                       
+           INFO     Submitted trial trial_2 for local execution  backends.py:544
+           INFO     Submitted trial 2 with parameters:   study_controller.py:722
+                    {'max_model_len': 8192,                                     
+                    'gpu_memory_utilization': 0.92,                             
+                    'max_num_seqs': 128,                                        
+                    'enable_prefix_caching': None,                              
+                    'quantization': None,                                       
+                    'kv_cache_dtype': 'auto',                                   
+                    'max_num_batched_tokens': 8192,                             
+                    'enable_chunked_prefill': None,                             
+                    'enforce_eager': None,                                      
+                    'attention_backend': None,                                  
+                    'spec_enabled': False}                                      
+           WARNING  Ray not initialized. Cannot check    trial_controller.py:193
+                    GPU availability.                                           
+           INFO     Environment validation passed on Ray trial_controller.py:198
+                    worker                                                      
+[05:09:36] INFO     GPU capture started (60s) ->               gpu_capture.py:64
+                    /tmp/auto-tune-vllm-local-run/logs/mod136_                  
+                    smoke_a6000/gpu_capture/trial_2.json                        
+[05:11:01] INFO     Completed local trial trial_2                backends.py:564
+           WARNING  Trial 2 changed answers (token       study_controller.py:932
+                    agreement 0.498) without an                                 
+                    answer-changing setting; worth a                            
+                    look                                                        
+           INFO     Trial trial_2 completed              study_controller.py:768
+                    successfully: [251.0687060181533]                           
+           INFO     Progress: 3/3 trials completed       study_controller.py:573
+[05:11:06] INFO     Confirmation: 2 reruns               study_controller.py:806
+           INFO     Confirmation 1/2: baseline (trial 0) study_controller.py:832
+           INFO     Submitted trial confirm_0_trial_0 for local  backends.py:544
+                    execution                                                   
+           WARNING  Ray not initialized. Cannot check    trial_controller.py:193
+                    GPU availability.                                           
+           INFO     Environment validation passed on Ray trial_controller.py:198
+                    worker                                                      
+[05:14:14] INFO     GPU capture started (60s) ->               gpu_capture.py:64
+                    /tmp/auto-tune-vllm-local-run/logs/mod136_                  
+                    smoke_a6000/gpu_capture/confirm_0_trial_0.                  
+                    json                                                        
+[05:15:36] INFO     Completed local trial confirm_0_trial_0      backends.py:564
+           WARNING  Trial 3 changed answers (token       study_controller.py:932
+                    agreement 0.529) without an                                 
+                    answer-changing setting; worth a                            
+                    look                                                        
+           INFO     Confirmation 2/2: gpu15 (trial 2)    study_controller.py:832
+           INFO     Submitted trial confirm_1_trial_2 for local  backends.py:544
+                    execution                                                   
+           WARNING  Ray not initialized. Cannot check    trial_controller.py:193
+                    GPU availability.                                           
+           INFO     Environment validation passed on Ray trial_controller.py:198
+                    worker                                                      
+[05:17:30] INFO     GPU capture started (60s) ->               gpu_capture.py:64
+                    /tmp/auto-tune-vllm-local-run/logs/mod136_                  
+                    smoke_a6000/gpu_capture/confirm_1_trial_2.                  
+                    json                                                        
+[05:18:51] INFO     Completed local trial confirm_1_trial_2      backends.py:564
+           WARNING  Trial 4 changed answers (token       study_controller.py:932
+                    agreement 0.516) without an                                 
+                    answer-changing setting; worth a                            
+                    look                                                        
+           INFO     Optimization completed: 3 trials     study_controller.py:626
+           INFO     No active trials to cleanup.         study_controller.py:660
+           INFO     Trial cleanup completed              study_controller.py:663
+                    successfully.                                               
+           INFO     Shutting down execution backend...   study_controller.py:667
+           INFO     Shutdown local execution backend             backends.py:615
+           INFO     Backend shutdown complete.           study_controller.py:669
+  ✅ Optimization completed
+Results table: optuna_studies/mod136_smoke_a6000/results.md
+HTML report: optuna_studies/mod136_smoke_a6000/report.html
+
+Optimization Results
+     Best Trial Results      
+┏━━━━━━━━━━━━━━━━┳━━━━━━━━━━┓
+┃ Metric         ┃ Value    ┃
+┡━━━━━━━━━━━━━━━━╇━━━━━━━━━━┩
+│ Total Trials   │ 5        │
+│ Best Value     │ 259.0815 │
+│ Best Trial     │ 3        │
+│ Baseline Value │ 251.2667 │
+│ Improvement    │ +3.1%    │
+└────────────────┴──────────┘
+   Best Parameters   
+┏━━━━━━━━━━━┳━━━━━━━┓
+┃ Parameter ┃ Value ┃
+┡━━━━━━━━━━━╇━━━━━━━┩
+└───────────┴───────┘

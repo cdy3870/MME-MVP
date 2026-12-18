@@ -1,0 +1,102 @@
+# Starting rulebook for diagnosis-driven tuning (MOD-137): single GPU, from the vLLM Tuning
+# Reference. Format: auto_tune_vllm/diagnosis/rules.py. Names: symptoms.py (measured on each
+# trial) and facts.py (the model, the GPUs and the traffic, from the study's context file).
+#
+# Gains predict the relative improvement (0.25 = 25%) and order the proposals across rules.
+# Thresholds and gains are first guesses, to be reviewed before the first partner study
+# (ticket decision 4) and corrected by the rule scorecard.
+version: 1
+rules:
+  - id: answers-changed
+    reference: "rows 5, 7"
+    when: "agreement < 0.9"
+    then: revert
+    why: >-
+      Answers drifted from the baseline after an answer-changing setting (FP8 weights or
+      KV cache, speculative decoding). Undo it. Only meaningful once the quality check's
+      noise floor is low (the A6000 smoke run's baselines agreed on 54%).
+
+  - id: kv-pressure
+    reference: "rows 2, 5, 1"
+    when: "preemptions > 0 or kv_cache_max >= 0.9"
+    then: change
+    try:
+      # Share of KV capacity the extra memory adds.
+      - setting: gpu_memory_utilization
+        action: raise
+        steps: 2
+        gain: "(new_value - old_value) * gpu_memory_gib * gpu_count * kv_tokens_per_gib / kv_capacity_tokens"
+      # FP8 halves each token's KV cache: twice the capacity. Native on Ada/Hopper only.
+      - setting: kv_cache_dtype
+        action: set
+        to: fp8
+        if: "compute_capability >= 8.9"
+        gain: "1.0"
+      # Never shorter than the longest request: it would reject real traffic. vLLM doesn't
+      # reserve the full window per request, so the gain is unknown: tried last.
+      - setting: max_model_len
+        action: lower
+        if: "new_value >= longest_request_tokens"
+    expect:
+      - {symptom: preemptions, goes: zero}
+      - {symptom: latency_p95_s, goes: down}
+    why: Requests are evicted or about to be, for lack of KV cache memory.
+
+  - id: queue-with-room
+    reference: "row 3"
+    when: "waiting_max > 0 and kv_cache_max < 0.7"
+    then: change
+    try:
+      # Only as far as the KV cache can hold typical requests; the gain is the share of
+      # extra requests running at once.
+      - setting: max_num_seqs
+        action: raise
+        if: "new_value * typical_seq_tokens <= kv_capacity_tokens"
+        gain: "min(new_value - old_value, waiting_max) / max(running_max, 1)"
+    expect:
+      - {symptom: waiting_max, goes: down}
+      - {symptom: throughput_tok_s, goes: up}
+    why: Requests queue while the KV cache has room, so the concurrency limit is the bottleneck.
+
+  - id: token-gaps-on-long-prompts
+    reference: "row 6"
+    when: "itl_p99_ms > 3 * itl_p50_ms"
+    then: change
+    try:
+      # Gain: the share of p99 token gap above three times the median.
+      - setting: max_num_batched_tokens
+        action: lower
+        if: "new_value >= 512"
+        gain: "1 - 3 * itl_p50_ms / itl_p99_ms"
+    expect:
+      - {symptom: itl_p99_ms, goes: down}
+    why: >-
+      Long prefills share steps with decodes and stall them. Smaller steps spread a long
+      prompt over more steps.
+
+  - id: memory-budget-irrelevant
+    reference: "row 2"
+    when: >-
+      preemptions == 0
+      and (kv_cache_max < 0.4 or kv_capacity_tokens > 2 * peak_concurrency * typical_seq_tokens)
+    then: freeze
+    try:
+      - {setting: gpu_memory_utilization, action: lower}
+    why: >-
+      The KV cache never gets near full, or holds twice the traffic's peak, so the memory
+      budget can't matter under this traffic. Fix it and stop testing it (the A6000 smoke
+      run peaked at 3-8%).
+
+  - id: traffic-too-light
+    reference: "-"
+    when: "gpu_util_mean < 50 and waiting_max == 0"
+    then: finding
+    why: >-
+      The GPU is underused and nothing waits: the traffic is too light for settings to
+      matter. Replay faster, or report that a smaller GPU would do.
+
+  - id: clocks-throttled
+    reference: "rows 8, 10, 12"
+    when: "throttle_fraction > 0.05"
+    then: finding
+    why: Clocks slowed down during the run. Record it; these rows change the machine, not vLLM.

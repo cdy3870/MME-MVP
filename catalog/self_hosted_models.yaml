@@ -1,0 +1,54 @@
+# Open-weight models we can size and tune for self-hosting (MOD-137, MOD-139).
+#
+# Hand-maintained, like catalog.yaml. Each entry is what static sizing needs and the model's
+# Hugging Face config.json doesn't say: the parameter count. The config fields are copied from
+# config.json so sizing needs no download.
+#
+# !! CHECK BEFORE A PARTNER STUDY !! Figures were written from memory of each model's
+# config.json; as_of is the day they were written, not checked. Verify each against
+# source_url (the config.json) and set as_of to the day you checked.
+#
+#   model                    Hugging Face id, as `vllm serve` takes it
+#   parameters_b             parameter count, billions
+#   bytes_per_parameter      2 for BF16 weights, 1 for FP8
+#   num_hidden_layers, num_attention_heads, num_key_value_heads, head_dim,
+#   max_position_embeddings  from config.json
+#   also_called              names the same model has at API providers, so a migration-eval
+#                            candidate (e.g. together/Qwen/Qwen3-8B) is matched to it
+
+models:
+  - model: Qwen/Qwen3-8B
+    parameters_b: 8.2
+    bytes_per_parameter: 2
+    num_hidden_layers: 36
+    num_attention_heads: 32
+    num_key_value_heads: 8
+    head_dim: 128
+    max_position_embeddings: 40960
+    also_called: [qwen3-8b]
+    as_of: "2026-12-16"
+    source_url: https://huggingface.co/Qwen/Qwen3-8B/blob/main/config.json
+
+  - model: Qwen/Qwen3-32B
+    parameters_b: 32.8
+    bytes_per_parameter: 2
+    num_hidden_layers: 64
+    num_attention_heads: 64
+    num_key_value_heads: 8
+    head_dim: 128
+    max_position_embeddings: 40960
+    also_called: [qwen3-32b]
+    as_of: "2026-12-16"
+    source_url: https://huggingface.co/Qwen/Qwen3-32B/blob/main/config.json
+
+  - model: meta-llama/Llama-3.1-8B-Instruct
+    parameters_b: 8.0
+    bytes_per_parameter: 2
+    num_hidden_layers: 32
+    num_attention_heads: 32
+    num_key_value_heads: 8
+    head_dim: 128
+    max_position_embeddings: 131072
+    also_called: [llama-3.1-8b-instruct, meta-llama-3.1-8b-instruct]
+    as_of: "2026-12-16"
+    source_url: https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct/blob/main/config.json
