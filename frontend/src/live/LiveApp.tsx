@@ -12,6 +12,7 @@ import type { RunStatus, RunSummary, UploadInfo } from "./api-types";
 import { ConfigureScreen } from "./ConfigureScreen";
 import type { GpuReport } from "./gpu-types";
 import { GpuScreen } from "./GpuScreen";
+import { GpuTuningPanel } from "./GpuTuningPanel";
 import { PlanScreen, type PlanSource } from "./PlanScreen";
 import type { ServingPlan } from "./plan-types";
 import type { TuningReport, TuningStatus } from "./tuning-types";
@@ -254,7 +255,16 @@ export function LiveApp() {
         <RunsScreen onOpen={(run: RunSummary) => void openRun(run.id)} onBack={() => go({ name: "upload" })} onOpenStudy={(study) => void openTuning(study.id)} />
       )}
       {step.name === "gpu" && <GpuScreen onOpen={(info) => void openGpuReport(info.id, info.created_at)} />}
-      {step.name === "gpuReport" && <GpuReportView report={step.report} />}
+      {step.name === "gpuReport" && (
+        <>
+          <GpuReportView report={step.report} />
+          <GpuTuningPanel
+            reportId={step.id}
+            onPlan={() => go({ name: "plan", gpuReportId: step.id })}
+            onOpenStudy={(study) => void openTuning(study.id)}
+          />
+        </>
+      )}
       {step.name === "plan" && (
         <PlanScreen
           key={step.source?.runId ?? step.gpuReportId ?? "any"}
