@@ -80,6 +80,8 @@ import_app = typer.Typer(help="Normalize existing logs into v0 records.", no_arg
 app.add_typer(import_app, name="import")
 gpu_app = typer.Typer(help="Read GPU utilization and topology for the GPU report.", no_args_is_help=True)
 app.add_typer(gpu_app, name="gpu")
+repository_app = typer.Typer(help="The model repository: open-weight models from Hugging Face (MR-1).", no_args_is_help=True)
+app.add_typer(repository_app, name="repository")
 
 MAX_REASONS_SHOWN = 10
 
@@ -509,6 +511,55 @@ def gpu_size_command(
         typer.echo(f"Wrote {workload_file}: {len(plan.workload.items)} requests at speed {plan.workload.speed:g} (partner data: don't commit it)")
     typer.echo(plan_markdown(plan))
     typer.echo(f"Wrote {out}/: sizing.json, context.json, study_inputs.yaml, plan.md")
+
+
+@repository_app.command("sync")
+def repository_sync_command(
+    data_dir: Path = typer.Option(Path(".model-repository"), "--data-dir", help="Where the sync state, snapshots, raw responses and reports are kept."),
+    rules_path: Path = typer.Option(Path("catalog/repository_rules.yaml"), "--rules", exists=True, dir_okay=False, help="Inclusion rules."),
+    token_env: str = typer.Option("HF_TOKEN", "--token-env", help="Environment variable holding the Hugging Face token (raises rate limits, opens gated repos we were granted)."),
+    only: list[str] = typer.Option([], "--only", help="Check just this repo (repeat it) instead of listing the Hub, e.g. Qwen/Qwen3-8B."),
+) -> None:
+    """Sync open-weight models from the Hugging Face Hub (MR-1): list the allow-listed makers' and
+    the most popular text-generation models, apply the inclusion rules, and fetch each new or
+    changed model's metadata, config.json, model card and safetensors index.
+
+    Meant to run daily. Unchanged models cost no calls; every excluded model keeps its reasons.
+    """
+    import os
+
+    from migration_eval.repository.hub import HubClient, HubError
+    from migration_eval.repository.raw import RawStore
+    from migration_eval.repository.rules import load_rules
+    from migration_eval.repository.sync import sync
+
+    try:
+        rules = load_rules(rules_path)
+    except FileRejected as rejected:
+        _reject(rejected)
+    token = os.environ.get(token_env) or None
+    if token is None:
+        typer.echo(f"No {token_env} set: anonymous, with lower rate limits and no gated files.", err=True)
+    raw = RawStore(data_dir / "raw")
+    with HubClient(token, on_response=raw.save) as hub:
+        listed = None
+        if only:
+            try:
+                listed = {repo: hub.model_info(repo) for repo in only}
+            except HubError as e:
+                typer.echo(str(e), err=True)
+                raise typer.Exit(1)
+        report = sync(hub, rules, data_dir, raw=raw, listed=listed)
+        calls = hub.calls  # with --only, the info calls made before the sync too
+    typer.echo(
+        f"Looked at {report.considered} models: {len(report.included)} taken in, {len(report.excluded)} left out, "
+        f"{len(report.fetched)} fetched, {len(report.unchanged)} unchanged, {len(report.errors)} errors, {calls} API calls."
+    )
+    for e in report.excluded[:10]:
+        typer.echo(f"  left out {e['repo']}: {'; '.join(e['reasons'])}")
+    for e in report.errors:
+        typer.echo(f"  error {e['repo']}: {e['error']}", err=True)
+    typer.echo(f"Snapshots in {data_dir / 'snapshots'}")
 
 
 @app.command("run")

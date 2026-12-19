@@ -1,0 +1,30 @@
+# Which Hugging Face models the model repository takes in (MR-1, MOD-141).
+#
+# Hand-maintained and reviewed in pull requests, like catalog.yaml. Every model the daily sync
+# looks at gets a decision, and an excluded model keeps the reasons, so we can see what these
+# rules filter out and tune them.
+#
+#   pipeline_tags        the Hub tasks we take (text generation only, for now)
+#   max_parameters_b     our size cap, in billions; counted from the weight files, not the name
+#   require_safetensors  no parameter count without safetensors metadata (GGUF-only repos, ...)
+#   blocked_licenses     dropped before anything else is fetched. MR-3 owns the full license
+#                        mapping (allowed / needs review / blocked); this list is only the
+#                        licenses no partner could use, so they cost no API calls
+#   makers               major model makers (Hub organisations): their models are taken in
+#                        regardless of popularity
+#   popularity           anyone else's model (community fine-tunes) only when it is this
+#                        popular: at least min_downloads OR at least min_likes
+#   popular_scan         how many of the most-downloaded text-generation models to check each
+#                        day, besides the makers' own (the Hub lists them by downloads)
+#
+# Customers' own fine-tunes are out of scope until v3.
+
+pipeline_tags: [text-generation]
+max_parameters_b: 32
+require_safetensors: true
+blocked_licenses: []
+makers: [meta-llama, Qwen, mistralai, google, microsoft, deepseek-ai]
+popularity:
+  min_downloads: 100000
+  min_likes: 500
+popular_scan: 500
