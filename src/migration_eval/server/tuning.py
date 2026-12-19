@@ -173,9 +173,12 @@ class DemoTuner:
         reruns = [p for p in points if p["kind"] == "rerun"]
         done = 0
 
+        finished: list[dict] = []
+
         def write(phase: str, current: list[dict], shown_trail: list[dict], reruns_done: int | None = None) -> bool:
             _write_json(study_dir / "progress.json", {
                 "phase": phase, "trials_done": done, "trials_total": total, "current": current, "trail": shown_trail,
+                "trials": list(finished),
                 "reruns_done": reruns_done, "reruns_total": len(reruns) if reruns_done is not None else None,
                 "updated_at": _now().isoformat(),
             })  # fmt: skip
@@ -199,16 +202,18 @@ class DemoTuner:
             if not write(phase, current(p, kind, label), shown):
                 return
             done += 1
+            finished.append({k: p.get(k) for k in ("num", "kind", "label", "status", "feasible", "output_tok_per_s", "latency_p95_s", "ttft_p95_ms")})
         for i, p in enumerate(reruns):
             if not write("confirmation", current(p, "rerun", f"rerun of {p['label']}"), trail, reruns_done=i):
                 return
+            finished.append({k: p.get(k) for k in ("num", "kind", "label", "status", "feasible", "output_tok_per_s", "latency_p95_s", "ttft_p95_ms")})
         report["notes"] = [
             "Demo: this report is a bundled example played back by `serve --tuner-demo`; nothing ran on a GPU.",
             *report.get("notes", []),
         ]
         _write_json(study_dir / "tuning_report.json", report)
         _write_json(study_dir / "progress.json", {
-            "phase": "done", "trials_done": done, "trials_total": total, "current": [], "trail": trail,
+            "phase": "done", "trials_done": done, "trials_total": total, "current": [], "trail": trail, "trials": finished,
             "reruns_done": None, "reruns_total": None, "updated_at": _now().isoformat(),
         })  # fmt: skip
 
@@ -291,10 +296,11 @@ class TuningManager:
         changes: dict[str, Any] = {}
         try:
             progress = json.loads((study_dir / "progress.json").read_text())
-            changes.update({k: progress.get(k) for k in ("phase", "trials_done", "trials_total", "reruns_done", "reruns_total", "current", "trail")})
+            changes.update({k: progress.get(k) for k in ("phase", "trials_done", "trials_total", "reruns_done", "reruns_total", "current", "trail", "trials")})
             changes["trials_done"] = changes["trials_done"] or 0
             changes["current"] = changes["current"] or []
             changes["trail"] = changes["trail"] or []
+            changes["trials"] = changes["trials"] or []
         except (OSError, ValueError):
             pass
         alive = self.executor.alive(tuning_id) if self.executor else None

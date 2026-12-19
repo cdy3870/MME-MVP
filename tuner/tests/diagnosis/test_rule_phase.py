@@ -238,6 +238,8 @@ def test_progress_file_follows_the_study(tmp_path, monkeypatch):
     assert any("rule" in kinds for _, _, kinds, _ in seen)  # a rule trial seen running
     final = json.loads(path.read_text())
     assert final["phase"] == "done" and final["trials_total"] == 8 and len(final["trail"]) == 2
+    assert {t["kind"] for t in final["trials"]} >= {"baseline", "starting point", "search"}
+    assert all(t["output_tok_per_s"] is not None and t["status"] not in ("running", "waiting") for t in final["trials"])
     assert final["updated_at"]
 
 

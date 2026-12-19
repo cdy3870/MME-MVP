@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { TrailList } from "../components/TuningReportView";
 import { ApiError, cancelTuning, getTuning } from "./api";
-import type { TuningPhase, TuningStatus } from "./tuning-types";
+import type { FinishedTrial, TuningPhase, TuningStatus } from "./tuning-types";
 
 export interface TuningScreenProps {
   study: TuningStatus;
@@ -23,6 +23,14 @@ function clock(seconds: number): string {
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   return h > 0 ? `${h} h ${String(m).padStart(2, "0")} min` : `${m} min`;
+}
+
+/** What a finished trial was, in words. */
+export function trialWhat(t: FinishedTrial): string {
+  if (t.kind === "baseline") return "vLLM's defaults";
+  if (t.kind === "rerun") return `rerun of ${t.label}`;
+  if (t.kind === "starting point") return `starting point: ${t.label}`;
+  return "tried by the rules or the search";
 }
 
 const setting = (v: unknown) => (v == null ? "default" : typeof v === "boolean" ? (v ? "on" : "off") : String(v));
@@ -177,6 +185,38 @@ export function TuningScreen({ study: initial, onViewReport }: TuningScreenProps
             ))}
         </div>
       </section>
+
+      {(study.trials ?? []).length > 0 && (
+        <section aria-labelledby="tuning-trials-h">
+          <h2 id="tuning-trials-h">Trials so far</h2>
+          <p className="section-note">Newest first. Measured on the GPU with your requests.</p>
+          <div className="card table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Trial</th>
+                  <th scope="col">What</th>
+                  <th scope="col" className="num">Throughput</th>
+                  <th scope="col" className="num">p95 latency</th>
+                  <th scope="col">Result</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...study.trials].reverse().slice(0, 25).map((t) => (
+                  <tr key={t.num} style={{ cursor: "default" }}>
+                    <td>{t.num}</td>
+                    <td>{trialWhat(t)}</td>
+                    <td className="num">{t.output_tok_per_s == null ? "—" : `${Math.round(t.output_tok_per_s).toLocaleString()} tok/s`}</td>
+                    <td className="num">{t.latency_p95_s == null ? "—" : `${t.latency_p95_s.toFixed(2)} s`}</td>
+                    <td style={t.feasible ? undefined : { color: "var(--critical-text)" }}>{t.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {study.trials.length > 25 && <p className="fineprint">And {study.trials.length - 25} earlier trials.</p>}
+        </section>
+      )}
 
       {study.trail.length > 0 && (
         <section aria-labelledby="tuning-trail-h">

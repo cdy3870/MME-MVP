@@ -4,7 +4,7 @@ import type { TuningStatus } from "./tuning-types";
 
 const s = (over: Partial<TuningStatus>): TuningStatus => ({
   id: "s", plan_id: "p", component: "c", model: "m", executor: "local", state: "running", phase: "rules",
-  trials_done: 7, trials_total: 20, reruns_done: null, reruns_total: null, current: [], trail: [],
+  trials_done: 7, trials_total: 20, reruns_done: null, reruns_total: null, current: [], trail: [], trials: [],
   started_at: "2026-12-19T00:00:00Z", finished_at: null, est_minutes: null, error: null, has_report: false, ...over,
 });
 
