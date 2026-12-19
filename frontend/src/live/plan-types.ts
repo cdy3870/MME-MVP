@@ -5,12 +5,26 @@
 import type { Estimate } from "./gpu-types";
 
 export interface SelfHostedModel {
-  model: string; // Hugging Face id, e.g. "Qwen/Qwen3-8B"
+  model: string; // Hugging Face id of what vLLM serves, e.g. "Qwen/Qwen3-8B-FP8"
   parameters_b: number;
   max_context: number;
+  // From the model repository (MR-8); null from the hand-written list.
+  family?: string | null; // the model the variant belongs to (its root repo)
+  name?: string | null; // the model's display name, e.g. "Qwen3-8B"
+  role?: string | null; // base, instruct, quantized, fine-tune
+  precision?: string | null; // bf16, fp8, awq-int4, ...
+  license?: string | null;
+  tool_support?: boolean | null;
   run_candidate: string | null; // with ?run_id=, the run's candidate for this model, e.g. "together/Qwen/Qwen3-8B"
   run_verdict: string | null;
   run_agreement: number | null;
+}
+
+/** A synced variant that isn't offered, and why (MR-8). */
+export interface WithheldModel {
+  model: string;
+  family: string;
+  reasons: string[];
 }
 
 export interface ServingPlanRequest {
