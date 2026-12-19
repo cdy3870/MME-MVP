@@ -2,10 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import { formatDate } from "../format";
 import { ApiError, deleteRun, listRuns } from "./api";
 import type { RunSummary } from "./api-types";
+import { StudiesList } from "./StudiesList";
+import type { TuningStatus } from "./tuning-types";
 
 export interface RunsScreenProps {
   onOpen: (run: RunSummary) => void; // a finished run opens its report, an unfinished one its progress
   onBack: () => void;
+  onOpenStudy?: (study: TuningStatus) => void; // tuning studies are listed too, when given
 }
 
 const STATE_LABEL: Record<string, string> = {
@@ -13,7 +16,7 @@ const STATE_LABEL: Record<string, string> = {
 };
 
 /** The list of past runs: component, when it started, its state, and the verdict counts of a finished one. */
-export function RunsScreen({ onOpen, onBack }: RunsScreenProps) {
+export function RunsScreen({ onOpen, onBack, onOpenStudy }: RunsScreenProps) {
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -91,6 +94,7 @@ export function RunsScreen({ onOpen, onBack }: RunsScreenProps) {
       <p>
         <button type="button" className="link" onClick={onBack}>Back to upload</button>
       </p>
+      {onOpenStudy && <StudiesList onOpen={onOpenStudy} />}
     </main>
   );
 }

@@ -33,7 +33,7 @@ export type Step =
   | { name: "runs" }
   | { name: "gpu" }
   | { name: "gpuReport"; id: string; report: GpuReport; createdAt?: string }
-  | { name: "plan"; source?: PlanSource } // MOD-139: self-hosting plans
+  | { name: "plan"; source?: PlanSource; gpuReportId?: string } // MOD-139: self-hosting plans
   | { name: "planView"; serving: ServingPlan }
   | { name: "tuning"; study: TuningStatus } // MOD-139: a study running (or ended without a report)
   | { name: "tuningReport"; report: TuningReport; example?: string; study?: TuningStatus }; // MOD-139
@@ -250,10 +250,20 @@ export function LiveApp() {
         />
       )}
       {step.name === "run" && <RunScreen key={step.run.id} run={step.run} onViewReport={(run) => void openRun(run.id)} />}
-      {step.name === "runs" && <RunsScreen onOpen={(run: RunSummary) => void openRun(run.id)} onBack={() => go({ name: "upload" })} />}
+      {step.name === "runs" && (
+        <RunsScreen onOpen={(run: RunSummary) => void openRun(run.id)} onBack={() => go({ name: "upload" })} onOpenStudy={(study) => void openTuning(study.id)} />
+      )}
       {step.name === "gpu" && <GpuScreen onOpen={(info) => void openGpuReport(info.id, info.created_at)} />}
       {step.name === "gpuReport" && <GpuReportView report={step.report} />}
-      {step.name === "plan" && <PlanScreen key={step.source?.runId ?? "any"} source={step.source} onOpen={(info) => void openPlan(info.id)} />}
+      {step.name === "plan" && (
+        <PlanScreen
+          key={step.source?.runId ?? step.gpuReportId ?? "any"}
+          source={step.source}
+          gpuReportId={step.gpuReportId}
+          onOpen={(info) => void openPlan(info.id)}
+          onOpenStudy={(study) => void openTuning(study.id)}
+        />
+      )}
       {step.name === "planView" && (
         <PlanView
           serving={step.serving}

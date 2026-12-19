@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { formatEstimate } from "../components/GpuReportView";
 import { formatDate } from "../format";
-import { ApiError, createServingPlan, deleteServingPlan, getModelSource, getRun, listGpuReports, listRuns, listSelfHostedModels, listServingPlans, listWithheldModels } from "./api";
+import { ApiError, createServingPlan, deleteServingPlan, getModelSource, getRun, listGpuReports, listRuns, listSelfHostedModels, listServingPlans, listTunings, listWithheldModels } from "./api";
 import type { RunSummary } from "./api-types";
 import type { GpuReportInfo } from "./gpu-types";
 import { ModelPicker, groupModels } from "./ModelPicker";
 import type { ModelSource, SelfHostedModel, ServingPlanInfo, WithheldModel } from "./plan-types";
+import { StudiesList, studyState } from "./StudiesList";
+import type { TuningStatus } from "./tuning-types";
 
 /** What a plan is made from: an upload's component, and the run that evaluated it when there is one. */
 export interface PlanSource {
@@ -17,6 +19,8 @@ export interface PlanSource {
 export interface PlanScreenProps {
   source?: PlanSource; // set when opened from a run's report
   onOpen: (info: ServingPlanInfo) => void;
+  onOpenStudy?: (study: TuningStatus) => void; // MOD-139 follow-up: the studies, on the same page
+  gpuReportId?: string; // preselect the partner's GPUs (opened from a GPU report)
 }
 
 /** Where the models come from, in words: so a partner can tell how current the list is. */
@@ -34,7 +38,7 @@ export function describeSource(source: ModelSource): string {
  * recorded calls (and the run's latency and cost, and the partner's GPUs when picked) right away;
  * every figure is an estimate until a tuning study verifies it on our GPUs.
  */
-export function PlanScreen({ source: given, onOpen }: PlanScreenProps) {
+export function PlanScreen({ source: given, onOpen, onOpenStudy, gpuReportId }: PlanScreenProps) {
   const [source, setSource] = useState<PlanSource | undefined>(given);
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
   const [models, setModels] = useState<SelfHostedModel[] | null>(null);
@@ -44,7 +48,8 @@ export function PlanScreen({ source: given, onOpen }: PlanScreenProps) {
   const [filter, setFilter] = useState("");
   const [withheld, setWithheld] = useState<WithheldModel[]>([]);
   const [modelSource, setModelSource] = useState<ModelSource | null>(null);
-  const [gpuReport, setGpuReport] = useState("");
+  const [gpuReport, setGpuReport] = useState(gpuReportId ?? "");
+  const [studies, setStudies] = useState<TuningStatus[]>([]);
   const [costCap, setCostCap] = useState("");
   const [slack, setSlack] = useState("1.0");
   const [sample, setSample] = useState("500");
@@ -60,6 +65,7 @@ export function PlanScreen({ source: given, onOpen }: PlanScreenProps) {
     listGpuReports().then(setGpuReports, () => setGpuReports([]));
     listWithheldModels().then(setWithheld, () => setWithheld([]));
     getModelSource().then(setModelSource, () => setModelSource(null));
+    listTunings().then(setStudies, () => setStudies([]));
     if (!given) listRuns().then((all) => setRuns(all.filter((r) => r.state === "done")), fail("Could not load the runs."));
   }, [given, loadPlans]);
 
@@ -223,6 +229,7 @@ export function PlanScreen({ source: given, onOpen }: PlanScreenProps) {
                   <th scope="col">Model</th>
                   <th scope="col">GPUs</th>
                   <th scope="col">Cost a month</th>
+                  <th scope="col">Latest study</th>
                   <th scope="col">Created</th>
                   <th scope="col"><span className="visually-hidden">Actions</span></th>
                 </tr>
@@ -239,6 +246,19 @@ export function PlanScreen({ source: given, onOpen }: PlanScreenProps) {
                     <td>{p.model}</td>
                     <td>{p.gpu ? `${p.gpu_count} × ${p.gpu}` : "none chosen"}</td>
                     <td>{p.monthly_cost ? formatEstimate(p.monthly_cost) : "—"}</td>
+                    <td>
+                      {(() => {
+                        const latest = studies.find((s) => s.plan_id === p.id); // newest first
+                        if (!latest) return "none yet";
+                        return onOpenStudy ? (
+                          <button type="button" className="link" onClick={() => onOpenStudy(latest)}>
+                            {studyState(latest)}
+                          </button>
+                        ) : (
+                          studyState(latest)
+                        );
+                      })()}
+                    </td>
                     <td>{formatDate(p.created_at)}</td>
                     <td className="num">
                       {confirming === p.id ? (
@@ -264,6 +284,7 @@ export function PlanScreen({ source: given, onOpen }: PlanScreenProps) {
           </div>
         )}
       </section>
+      {onOpenStudy && <StudiesList onOpen={onOpenStudy} />}
     </main>
   );
 }
