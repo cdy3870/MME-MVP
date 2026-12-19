@@ -562,6 +562,28 @@ def repository_sync_command(
     typer.echo(f"Snapshots in {data_dir / 'snapshots'}")
 
 
+@repository_app.command("extract")
+def repository_extract_command(
+    data_dir: Path = typer.Option(Path(".model-repository"), "--data-dir", help="The sync's data directory."),
+) -> None:
+    """Read each synced model's facts from its files and group variants into models (MR-2).
+
+    Writes models/<id>.json (variants with their roles and facts, each fact with its source)
+    and adds what needs a person to curator/queue.json: card-vs-files conflicts, variants
+    grouped by name only, and key facts the files don't give.
+    """
+    from migration_eval.repository.extract import extract_all, load_queue
+
+    if not (data_dir / "snapshots").exists():
+        typer.echo(f"No snapshots in {data_dir}: run `migration-eval repository sync` first.", err=True)
+        raise typer.Exit(1)
+    report = extract_all(data_dir)
+    typer.echo(f"{report.models} models from {report.variants} repos; {report.queued} new items for the curator, {report.open_items} open.")
+    for item in [i for i in load_queue(data_dir) if i.status == "open"][:10]:
+        typer.echo(f"  [{item.kind}] {item.repo}: {item.summary}")
+    typer.echo(f"Models in {data_dir / 'models'}")
+
+
 @app.command("run")
 def run_command(
     records: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True, help="v0 JSONL file."),

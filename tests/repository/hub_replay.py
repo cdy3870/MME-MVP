@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 
 RECORDING = Path(__file__).parent / "fixtures" / "hub_recording.json"
+VARIANTS = Path(__file__).parent / "fixtures" / "hub_recording_variants.json"  # MR-2
 
 
 def recording() -> dict:
@@ -21,7 +22,8 @@ class Replay:
     def __init__(self, extra: dict[str, httpx.Response] | None = None) -> None:
         data = recording()
         self.community = data["community_model"]
-        self.by_url = {e["url"]: e for e in data["exchanges"]}
+        exchanges = data["exchanges"] + json.loads(VARIANTS.read_text())["exchanges"]
+        self.by_url = {e["url"]: e for e in exchanges}
         self.extra = extra or {}
         self.requests: list[str] = []
 
