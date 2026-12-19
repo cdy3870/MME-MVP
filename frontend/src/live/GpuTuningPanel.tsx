@@ -39,6 +39,8 @@ export interface GpuTuningPanelProps {
 }
 
 const pct = (x: number | null) => (x == null ? "—" : `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(x).toFixed(0)}%`);
+// Row gains are raw changes: a negative latency change is faster.
+const latencyWords = (x: number | null) => (x == null ? "unchanged" : `${Math.abs(x).toFixed(0)}% ${x <= 0 ? "lower" : "higher"}`);
 
 export function GpuTuningPanel({ reportId, onPlan, onOpenStudy }: GpuTuningPanelProps) {
   const [verified, setVerified] = useState<Verified[]>([]);
@@ -81,7 +83,7 @@ export function GpuTuningPanel({ reportId, onPlan, onOpenStudy }: GpuTuningPanel
           {verified.map((v) => (
             <li key={v.study.id}>
               <strong>Verified by tuning</strong>: {v.plan.model} for {v.plan.component}, throughput {pct(v.throughput)} and p95 latency{" "}
-              {pct(v.latency)} against vLLM&rsquo;s defaults ({formatDate(v.study.started_at)}).{" "}
+              {latencyWords(v.latency)} than on vLLM&rsquo;s defaults ({formatDate(v.study.started_at)}).{" "}
               <button type="button" className="link" onClick={() => onOpenStudy(v.study)}>
                 See the report
               </button>

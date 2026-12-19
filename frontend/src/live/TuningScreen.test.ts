@@ -48,3 +48,14 @@ describe("TuningScreen", () => {
     expect(failed).toContain("exit code 3");
   });
 });
+
+describe("trialWhat", () => {
+  it("names a rule trial by its rule and change", async () => {
+    const { trialWhat } = await import("./TuningScreen");
+    const trail = TUNING_EXAMPLES[0]!.report.decision_trail;
+    const rule = trail[0]!;
+    const t = { num: rule.trial, kind: "search" as const, label: "", status: "feasible", feasible: true, output_tok_per_s: 1, latency_p95_s: 1, ttft_p95_ms: 1 };
+    expect(trialWhat(t, trail)).toBe(`rule ${rule.rule}: ${rule.change}`);
+    expect(trialWhat({ ...t, num: 999 }, trail)).toBe("suggested by the search");
+  });
+});

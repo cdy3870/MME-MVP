@@ -807,6 +807,8 @@ def plan_study(
         current = vllm[0] if vllm else None
 
     sizing = size_serving(traffic, model, prices, targets, tp_sizes=tp_sizes)
+    if gpu_profile is not None and "gpu" in sizing.reasons:  # their GPU type, not one picked from prices
+        sizing.reasons["gpu"] = sizing.reasons["gpu"].replace("cheapest priced fit", "on your GPU type", 1)
     if gpu_profile is not None and sizing.gpu is not None and sizing.gpu.hourly_usd_high == 0:
         sizing.monthly_cost = None  # the partner's own GPU, not in the price list
         sizing.missing.append(f"no price entry for {sizing.gpu.gpu}: cost and savings unknown")

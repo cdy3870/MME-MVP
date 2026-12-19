@@ -28,7 +28,8 @@ const cents = (x: number): string => `$${x.toFixed(x < 1 ? 3 : 2)}`;
 
 /** An estimate as words: "+10–30%", "$1,200–2,400 a month", "1–2 GPUs". One number when low equals high. */
 export function formatEstimate(e: Estimate): string {
-  const span = (f: (x: number) => string) => (e.low === e.high ? f(e.low) : `${f(e.low)}–${f(e.high)}`);
+  // One number when both ends read the same once formatted ("0.2 GiB", not "0.2–0.2 GiB").
+  const span = (f: (x: number) => string) => (f(e.low) === f(e.high) ? f(e.low) : `${f(e.low)}–${f(e.high)}`);
   switch (e.unit) {
     case "%":
       return `+${span((x) => whole.format(x))}%`;
@@ -40,6 +41,8 @@ export function formatEstimate(e: Estimate): string {
       return `${span(money)} a year`;
     case "USD/hour":
       return `${span(cents)} an hour`;
+    case "GiB":
+      return `${span((x) => x.toFixed(x < 10 ? 1 : 0))} GiB`;
     case "USD per 1M tokens":
       return `${span(cents)} per 1M tokens`;
     default:
@@ -302,7 +305,7 @@ function Checklist({ items }: { items: ChecklistItem[] }) {
 }
 
 /** The GPU report: what was measured, what to change, what it may save, and in which order. */
-export function GpuReportView({ report }: { report: GpuReport }) {
+export function GpuReportView({ report, children }: { report: GpuReport; children?: React.ReactNode }) {
   const missing = [...report.assessment.missing, ...report.assessment.findings.filter((f) => f.kind === "missing_data").map((f) => f.message)];
   return (
     <main>
@@ -315,6 +318,7 @@ export function GpuReportView({ report }: { report: GpuReport }) {
       <Recommendations recommendations={report.recommendations} />
       <Costs costs={report.costs} />
       <Checklist items={report.checklist} />
+      {children}
       {missing.length > 0 && (
         <details className="rules">
           <summary>What this report could not see ({missing.length})</summary>

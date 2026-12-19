@@ -91,10 +91,10 @@ export function RunsScreen({ onOpen, onBack, onOpenStudy }: RunsScreenProps) {
           </div>
         )}
       </section>
+      {onOpenStudy && <StudiesList onOpen={onOpenStudy} />}
       <p>
         <button type="button" className="link" onClick={onBack}>Back to upload</button>
       </p>
-      {onOpenStudy && <StudiesList onOpen={onOpenStudy} />}
     </main>
   );
 }

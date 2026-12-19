@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { TrailList } from "../components/TuningReportView";
 import { ApiError, cancelTuning, getTuning } from "./api";
-import type { FinishedTrial, TuningPhase, TuningStatus } from "./tuning-types";
+import type { FinishedTrial, TrailStep, TuningPhase, TuningStatus } from "./tuning-types";
 
 export interface TuningScreenProps {
   study: TuningStatus;
@@ -26,11 +26,12 @@ function clock(seconds: number): string {
 }
 
 /** What a finished trial was, in words. */
-export function trialWhat(t: FinishedTrial): string {
+export function trialWhat(t: FinishedTrial, trail: TrailStep[] = []): string {
   if (t.kind === "baseline") return "vLLM's defaults";
   if (t.kind === "rerun") return `rerun of ${t.label}`;
   if (t.kind === "starting point") return `starting point: ${t.label}`;
-  return "tried by the rules or the search";
+  const rule = trail.find((s) => s.trial === t.num);
+  return rule ? `rule ${rule.rule}: ${rule.change}` : "suggested by the search";
 }
 
 const setting = (v: unknown) => (v == null ? "default" : typeof v === "boolean" ? (v ? "on" : "off") : String(v));
@@ -111,7 +112,8 @@ export function TuningScreen({ study: initial, onViewReport }: TuningScreenProps
           running.
         </p>
 
-        <ol className="card stages" aria-label="Phases">
+        <div className="card">
+        <ol className="stages" aria-label="Phases">
           {PHASES.map((p, i) => {
             const state = i < doneIndex ? "done" : i === current && active ? "current" : "todo";
             return (
@@ -130,6 +132,7 @@ export function TuningScreen({ study: initial, onViewReport }: TuningScreenProps
             );
           })}
         </ol>
+        </div>
 
         <div className="progress" style={{ marginTop: 12 }} role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={study.trials_done}>
           <div className="progress-fill" style={{ width: `${Math.round(share * 100)}%` }} />
@@ -205,7 +208,7 @@ export function TuningScreen({ study: initial, onViewReport }: TuningScreenProps
                 {[...study.trials].reverse().slice(0, 25).map((t) => (
                   <tr key={t.num} style={{ cursor: "default" }}>
                     <td>{t.num}</td>
-                    <td>{trialWhat(t)}</td>
+                    <td>{trialWhat(t, study.trail)}</td>
                     <td className="num">{t.output_tok_per_s == null ? "—" : `${Math.round(t.output_tok_per_s).toLocaleString()} tok/s`}</td>
                     <td className="num">{t.latency_p95_s == null ? "—" : `${t.latency_p95_s.toFixed(2)} s`}</td>
                     <td style={t.feasible ? undefined : { color: "var(--critical-text)" }}>{t.status}</td>

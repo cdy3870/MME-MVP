@@ -42,7 +42,7 @@ export type Step =
 // Keep `?live=1` (and the theme) in the address bar, plus `?run=<id>` while a run is open,
 // `?gpu=<id>` while a GPU report is, or `?plan=<id>` while a self-hosting plan is, so a refresh or a
 // shared link comes back to the same place.
-function setAddress(open?: { run?: string; gpu?: string; plan?: string; tuning?: string; study?: string }) {
+function setAddress(open?: { run?: string; gpu?: string; plan?: string; tuning?: string; study?: string; view?: string }) {
   const next = new URLSearchParams({ live: "1" });
   const theme = urlParams.get("theme");
   if (theme) next.set("theme", theme);
@@ -51,6 +51,7 @@ function setAddress(open?: { run?: string; gpu?: string; plan?: string; tuning?:
   if (open?.plan) next.set("plan", open.plan);
   if (open?.tuning) next.set("tuning", open.tuning);
   if (open?.study) next.set("study", open.study);
+  if (open?.view) next.set("view", open.view);
   window.history.replaceState(null, "", `?${next.toString()}`);
 }
 
@@ -127,11 +128,15 @@ export function LiveApp() {
     const plan = urlParams.get("plan");
     const tuning = urlParams.get("tuning");
     const study = urlParams.get("study");
+    const view = urlParams.get("view"); // links to the pages without an id of their own
     const example = TUNING_EXAMPLES.find((e) => e.name === tuning);
     if (run) void openRun(run);
     else if (gpu) void openGpuReport(gpu);
     else if (plan) void openPlan(plan);
     else if (study) void openTuning(study);
+    else if (view === "runs") go({ name: "runs" });
+    else if (view === "selfhosting") go({ name: "plan" });
+    else if (view === "gpu") go({ name: "gpu" });
     else if (example) {
       // Tuning reports come from tuning jobs (not built yet); until then, the bundled examples.
       setStep({ name: "tuningReport", report: example.report, example: example.name });
@@ -146,6 +151,9 @@ export function LiveApp() {
     else if (next.name === "gpuReport") setAddress({ gpu: next.id });
     else if (next.name === "planView") setAddress({ plan: next.serving.info.id });
     else if (next.name === "tuning") setAddress({ study: next.study.id });
+    else if (next.name === "runs") setAddress({ view: "runs" });
+    else if (next.name === "plan" && !next.source && !next.gpuReportId) setAddress({ view: "selfhosting" });
+    else if (next.name === "gpu") setAddress({ view: "gpu" });
     else setAddress();
   }
 
@@ -256,14 +264,13 @@ export function LiveApp() {
       )}
       {step.name === "gpu" && <GpuScreen onOpen={(info) => void openGpuReport(info.id, info.created_at)} />}
       {step.name === "gpuReport" && (
-        <>
-          <GpuReportView report={step.report} />
+        <GpuReportView report={step.report}>
           <GpuTuningPanel
             reportId={step.id}
             onPlan={() => go({ name: "plan", gpuReportId: step.id })}
             onOpenStudy={(study) => void openTuning(study.id)}
           />
-        </>
+        </GpuReportView>
       )}
       {step.name === "plan" && (
         <PlanScreen

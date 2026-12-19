@@ -70,8 +70,8 @@ export function PlanScreen({ source: given, onOpen, onOpenStudy, gpuReportId }: 
   }, [given, loadPlans]);
 
   useEffect(() => {
-    if (!source) return;
-    listSelfHostedModels(source.runId).then((list) => {
+    // The list straight away; again with the run's verdicts once a run is picked.
+    listSelfHostedModels(source?.runId).then((list) => {
       setModels(list);
       // Prefer a model the run found safe to swap.
       const best = list.find((m) => m.run_verdict === "safe_to_swap") ?? list.find((m) => m.run_verdict) ?? list[0];

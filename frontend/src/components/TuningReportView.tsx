@@ -60,13 +60,13 @@ function Overview({ report }: { report: TuningReport }) {
           badge={<Measured />}
         />
         <Tile
-          label="Self-hosted, a month"
+          label="Self-hosted"
           value={costs?.self_hosted_monthly ? formatEstimate(costs.self_hosted_monthly) : "—"}
           note={report.study.gpu ?? undefined}
           badge={costs?.self_hosted_monthly ? <Estimated estimate={costs.self_hosted_monthly} /> : undefined}
         />
         <Tile
-          label="Today, a month"
+          label="Today"
           value={costs?.today_monthly ? formatEstimate(costs.today_monthly) : "—"}
           note={report.today ? `${report.today.provider}/${report.today.model}` : "No run picked"}
           badge={costs?.today_monthly ? <Estimated estimate={costs.today_monthly} /> : undefined}
@@ -213,7 +213,7 @@ function gainCell(c: Confirmation, key: (typeof CONFIRMED)[number]["key"]) {
   if (!g) return null;
   const verdict = g.real == null ? "too few baseline runs to tell" : g.real ? "real" : "within noise";
   return (
-    <span className="sub" style={{ color: g.real ? "var(--good-text)" : undefined }}>
+    <span className="sub" style={{ color: g.real ? (g.gain_pct >= 0 ? "var(--good-text)" : "var(--critical-text)") : undefined }}>
       {signed(g.gain_pct)}, {verdict}
     </span>
   );
@@ -296,7 +296,7 @@ function QualitySection({ report }: { report: TuningReport }) {
 function moved(step: TrailStep): string {
   return Object.entries(step.moved)
     .map(([k, [a, b]]) => `${k} ${num(a)} → ${num(b)}`)
-    .join(", ");
+    .join("; ");
 }
 
 /** The decision trail, one step per rule trial: what it saw, what it changed, kept or reverted. */
@@ -317,9 +317,9 @@ export function TrailList({ steps }: { steps: TrailStep[] }) {
               {s.kept == null ? (
                 "Not judged yet."
               ) : s.kept ? (
-                <span style={{ color: "var(--good-text)" }}>Kept: {moved(s) || "met every expectation"}.</span>
+                <span style={{ color: "var(--good-text)" }}>Kept ({moved(s) || "met every expectation"})</span>
               ) : (
-                <span style={{ color: "var(--critical-text)" }}>Reverted: {s.reasons.join("; ")}.</span>
+                <span style={{ color: "var(--critical-text)" }}>Reverted ({s.reasons.join("; ")})</span>
               )}
             </p>
           </li>
@@ -368,14 +368,19 @@ const KIND_STYLE: Record<TrialPoint["kind"], { fill: string; label: string }> = 
   baseline: { fill: "var(--muted)", label: "vLLM defaults" },
   "starting point": { fill: "var(--warning)", label: "Starting point" },
   search: { fill: "var(--series-1)", label: "Tried" },
-  rerun: { fill: "var(--baseline)", label: "Rerun" },
+  rerun: { fill: "var(--baseline)", label: "Rerun" }, // not drawn: see the confirmation table
 };
+
+const DRAW_ORDER: Record<TrialPoint["kind"], number> = { search: 0, rerun: 0, "starting point": 1, baseline: 2 };
 
 /** Throughput against p95 latency for every trial; the line joins the feasible ones nothing beats on both. */
 export function TradeOffChart({ report }: { report: TuningReport }) {
-  const points = report.points.filter((p): p is TrialPoint & { output_tok_per_s: number; latency_p95_s: number } => p.output_tok_per_s != null && p.latency_p95_s != null);
+  // Reruns repeat a trial's settings and land on top of it; their spread is in the confirmation table.
+  const points = report.points.filter(
+    (p): p is TrialPoint & { output_tok_per_s: number; latency_p95_s: number } => p.kind !== "rerun" && p.output_tok_per_s != null && p.latency_p95_s != null,
+  );
   if (points.length < 2) return null;
-  const W = 640, H = 300, L = 56, B = 40, T = 12, R = 16; // prettier-ignore
+  const W = 960, H = 340, L = 64, B = 44, T = 16, R = 20; // prettier-ignore
   const limit = report.study.limits?.find((l) => l.metric === "request_latency_p95")?.max ?? null;
   const xs = [...points.map((p) => p.latency_p95_s), ...(limit != null ? [limit] : [])];
   const ys = points.map((p) => p.output_tok_per_s);
@@ -414,7 +419,8 @@ export function TradeOffChart({ report }: { report: TuningReport }) {
           {front.length > 1 && (
             <polyline points={front.map((p) => `${x(p.latency_p95_s)},${y(p.output_tok_per_s)}`).join(" ")} fill="none" stroke="var(--series-1)" strokeOpacity="0.5" />
           )}
-          {points.map((p) => (
+          {/* Trials first, then the reference points over them, then the recommendation: identical results don't hide them. */}
+          {[...points].sort((a, b) => DRAW_ORDER[a.kind] - DRAW_ORDER[b.kind] + (a.num === best ? 10 : 0) - (b.num === best ? 10 : 0)).map((p) => (
             <circle
               key={p.num}
               cx={x(p.latency_p95_s)}
@@ -431,7 +437,7 @@ export function TradeOffChart({ report }: { report: TuningReport }) {
           ))}
         </svg>
         <p className="fineprint">
-          {Object.values(KIND_STYLE).map((k) => (
+          {Object.values(KIND_STYLE).filter((k) => k.label !== "Rerun").map((k) => (
             <span key={k.label} style={{ marginRight: 14 }}>
               <span style={{ color: k.fill }}>●</span> {k.label}
             </span>
