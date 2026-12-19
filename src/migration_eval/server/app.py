@@ -16,6 +16,7 @@ their errors into HTTP answers.
     GET    /api/gpu/reports/{id}     -> the `GpuReport` JSON
     DELETE /api/gpu/reports/{id}
     GET    /api/self-hosted-models   (?run_id=) -> list of `SelfHostedModel`, with the run's verdicts
+    GET    /api/self-hosted-models/withheld -> list of `WithheldModel`: synced variants not offered, and why
     POST   /api/serving-plans        `ServingPlanRequest` -> `ServingPlanInfo` (201)
     GET    /api/serving-plans        -> list of `ServingPlanInfo`
     GET    /api/serving-plans/{id}   -> `ServingPlan` (the static sizing, MOD-139)
@@ -49,6 +50,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, File, Form, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
@@ -59,6 +61,8 @@ from migration_eval.capture.file_checks import FileRejected
 from migration_eval.gpu.open_models import FILENAME as OPEN_MODELS_FILENAME
 from migration_eval.gpu.open_models import OpenModels, load_open_models
 from migration_eval.gpu.prices import PriceTable, load_prices
+from migration_eval.repository.offer import RepositoryModels, load_architectures, load_entries, offer
+from migration_eval.repository.rules import load_rules
 from migration_eval.gpu.profile import parse_profile
 from migration_eval.gpu.report import GpuReport, build_gpu_report
 from migration_eval.keys import MissingKeys
@@ -72,6 +76,7 @@ from migration_eval.server.models import (
     RunStatus,
     RunSummary,
     SelfHostedModel,
+    WithheldModel,
     ServingPlan,
     ServingPlanInfo,
     ServingPlanRequest,
@@ -87,6 +92,8 @@ from migration_eval.server.store import NotFound, Store
 CHUNK_BYTES = 1024 * 1024
 MAX_GPU_PROFILE_BYTES = 64 * 1024 * 1024  # a long capture on a big machine is a few MB; this is generous
 GPU_PRICES_FILENAME = "gpu_prices.yaml"  # looked for next to the catalog
+RULES_FILENAME = "repository_rules.yaml"  # MR-8: the model repository's rules, next to the catalog
+ARCHITECTURES_FILENAME = "vllm_architectures.yaml"  # MR-8
 
 
 def _detail(message: str, status_code: int) -> JSONResponse:
@@ -118,6 +125,7 @@ def create_app(
     frontend_dist: Path | None = None,
     batch: BatchRuns | None = None,
     tuner: Executor | None = None,
+    model_repository: Path | None = None,
 ) -> FastAPI:
     """Build the app: a `Store` in `data_dir`, a `RunManager`, the exception handlers described
     above and the routes below. When `frontend_dist` exists (the output of `npm run build`), serve
@@ -232,11 +240,30 @@ def create_app(
 
     # --- MOD-139: self-hosting plans ------------------------------------------------------
 
-    def open_models() -> OpenModels:
+    repository_cache: dict[str, Any] = {}
+
+    def open_models() -> OpenModels | RepositoryModels:
+        """The models a plan may pick: the model repository's offered variants (MR-8) when the
+        server was started with one, else the hand-written list."""
+        if model_repository is not None:
+            return repository_models()
         path = catalog_path.parent / OPEN_MODELS_FILENAME
         if not path.exists():
             raise RequestRejected(f"No {OPEN_MODELS_FILENAME} next to the catalog: no model can be planned.", 503)
         return load_open_models(path)
+
+    def repository_models() -> RepositoryModels:
+        """Re-read when the repository's models, rules or architecture list change."""
+        rules_path = catalog_path.parent / RULES_FILENAME
+        arch_path = catalog_path.parent / ARCHITECTURES_FILENAME
+        models_dir = model_repository / "models"
+        if not models_dir.exists():
+            raise RequestRejected(f"No models in {model_repository}: run `migration-eval repository sync` and `extract` first.", 503)
+        stamp = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in (models_dir, rules_path, arch_path))
+        if repository_cache.get("stamp") != stamp:
+            repository_cache["models"] = offer(load_entries(model_repository), load_rules(rules_path), load_architectures(arch_path))
+            repository_cache["stamp"] = stamp
+        return repository_cache["models"]
 
     @app.get("/api/self-hosted-models")
     def list_self_hosted_models(run_id: str | None = None) -> list[SelfHostedModel]:
@@ -245,12 +272,20 @@ def create_app(
         for m in open_models().models:
             match = next((c for c in candidates if m.names() & {c.model.rsplit("/", 1)[-1].lower()}), None)
             out.append(SelfHostedModel(
-                model=m.model, parameters_b=m.parameters_b, max_context=m.max_position_embeddings,
+                model=m.model, parameters_b=m.parameters_b, max_context=m.max_context,
+                family=getattr(m, "family", None), name=getattr(m, "name", None), role=getattr(m, "role", None),
+                precision=getattr(m, "precision", None), license=getattr(m, "license", None),
+                tool_support=getattr(m, "tool_support", None),
                 run_candidate=f"{match.provider}/{match.model}" if match else None,
                 run_verdict=match.verdict.root if match else None,
                 run_agreement=match.agreement.rate if match else None,
             ))  # fmt: skip
         return out
+
+    @app.get("/api/self-hosted-models/withheld")
+    def list_withheld_models() -> list[WithheldModel]:
+        models = open_models()
+        return [WithheldModel(**w.model_dump()) for w in getattr(models, "withheld", [])]
 
     @app.post("/api/serving-plans", status_code=201)
     async def create_serving_plan(body: ServingPlanRequest) -> ServingPlanInfo:

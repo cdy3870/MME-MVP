@@ -55,6 +55,10 @@ class OpenModel(BaseModel):
     def names(self) -> set[str]:
         return {_key(self.model), *(_key(n) for n in self.also_called)}
 
+    @property
+    def max_context(self) -> int:  # the same name as the model repository's offered models (MR-8)
+        return self.max_position_embeddings
+
 
 class OpenModels(BaseModel):
     models: list[OpenModel]
