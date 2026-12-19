@@ -14,6 +14,27 @@ const num = (v: number | null | undefined) => (v == null ? "—" : Number.isInte
 
 const row = (report: TuningReport, label: string): TuningRow | undefined => report.rows.find((r) => r.label === label);
 
+/** The recommended settings as YAML (vLLM's own config file takes the flags' names). */
+export function recommendedYaml(report: TuningReport): string {
+  const rec = report.recommendation;
+  if (!rec) return "";
+  const lines = [`# ${report.study.model ?? "model"}: settings found by tuning (trial ${rec.trial})`, `model: ${report.study.model ?? ""}`];
+  for (const s of rec.settings) {
+    if (s.value == null) continue; // vLLM's default
+    lines.push(`${s.name.replace(/_/g, "-")}: ${typeof s.value === "string" ? JSON.stringify(s.value) : String(s.value)}`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+function download(name: string, text: string, type = "text/plain") {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 /** `vllm serve` with the recommended flags. */
 export function recommendedCommand(report: TuningReport): string {
   return ["vllm serve", report.study.model ?? "<model>", ...(report.recommendation?.flags ?? [])].join(" \\\n  ");
@@ -143,6 +164,7 @@ function RecommendationSection({ report }: { report: TuningReport }) {
               <th scope="col">Setting</th>
               <th scope="col">Run with</th>
               {rec.from && <th scope="col">Started at</th>}
+              {rec.has_current && <th scope="col">Yours now</th>}
               <th scope="col">From</th>
               <th scope="col">Why</th>
             </tr>
@@ -157,6 +179,7 @@ function RecommendationSection({ report }: { report: TuningReport }) {
                   <strong>{setting(s.value)}</strong>
                 </td>
                 {rec.from && <td>{s.changed ? setting(s.started) : "same"}</td>}
+                {rec.has_current && <td>{s.current === s.value ? "same" : setting(s.current)}</td>}
                 <td>{SOURCE_LABEL[s.source]}</td>
                 <td>{s.why}</td>
               </tr>
@@ -167,6 +190,14 @@ function RecommendationSection({ report }: { report: TuningReport }) {
       <pre className="card" style={{ marginTop: 12, overflowX: "auto" }}>
         <code>{recommendedCommand(report)}</code>
       </pre>
+      <div className="actions" style={{ justifyContent: "flex-start" }}>
+        <button type="button" className="btn" onClick={() => download("serve.sh", `#!/bin/sh\n${recommendedCommand(report)}\n`)}>
+          Download the command
+        </button>
+        <button type="button" className="btn" onClick={() => download("vllm-settings.yaml", recommendedYaml(report), "application/yaml")}>
+          Download the settings (YAML)
+        </button>
+      </div>
     </section>
   );
 }

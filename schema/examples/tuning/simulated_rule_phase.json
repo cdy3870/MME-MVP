@@ -190,6 +190,7 @@
     "label": "best found",
     "trial": 4,
     "from": "sized",
+    "has_current": false,
     "settings": [
       {
         "name": "max_num_seqs",
@@ -198,7 +199,8 @@
         "started": 64,
         "changed": true,
         "source": "rule",
-        "why": "queue-with-room: raise max_num_seqs (trial 3), kept because it measurably helped"
+        "why": "queue-with-room: raise max_num_seqs (trial 3), kept because it measurably helped",
+        "current": null
       },
       {
         "name": "gpu_memory_utilization",
@@ -207,7 +209,8 @@
         "started": 0.9,
         "changed": true,
         "source": "rule",
-        "why": "kv-pressure: raise gpu_memory_utilization (trial 4), kept because it measurably helped"
+        "why": "kv-pressure: raise gpu_memory_utilization (trial 4), kept because it measurably helped",
+        "current": null
       }
     ],
     "flags": [

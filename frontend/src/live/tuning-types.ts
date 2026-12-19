@@ -27,12 +27,14 @@ export interface RecommendedSetting {
   changed: boolean;
   source: "starting point" | "rule" | "search";
   why: string;
+  current?: unknown; // what the partner runs today (when the plan had their GPU report)
 }
 
 export interface Recommendation {
   label: string;
   trial: number;
   from: string | null; // the starting point it is compared with
+  has_current?: boolean; // the partner's current settings are known
   settings: RecommendedSetting[];
   flags: string[];
 }

@@ -95,7 +95,9 @@ def _recommendation(
     )
     if best is None:
         return None
-    start = next((r for r in rows if r.label not in ("baseline", "best found") and not r.label.startswith("baseline")), None)
+    start = next((r for r in rows if r.label not in ("baseline", "best found", "current") and not r.label.startswith("baseline")), None)
+    # The partner's settings today, when the plan had their GPU report (a "current" starting point).
+    current = by_label.get("current")
     reasons = (context.get("sizing") or {}).get("reasons") or {}
     kept = [t for t in trail_rows if t.kept]
     settings = []
@@ -120,11 +122,13 @@ def _recommendation(
         settings.append({
             "name": name, "value": value, "flag": _flag(name, value), "started": started,
             "changed": start is not None and value != started, "source": source, "why": why,
+            "current": current.params.get(name) if current is not None else None,
         })  # fmt: skip
     return {
         "label": best.label,
         "trial": best.trial,
         "from": start.label if start is not None else None,
+        "has_current": current is not None,
         "settings": settings,
         "flags": [s["flag"] for s in settings if s["flag"]],
     }

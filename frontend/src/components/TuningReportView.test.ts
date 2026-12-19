@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { looksLikeTuningReport } from "../live/tuning-types";
 import { TUNING_EXAMPLES } from "../tuning-examples";
-import { recommendedCommand } from "./TuningReportView";
+import { recommendedCommand, recommendedYaml } from "./TuningReportView";
 
 describe("tuning report examples", () => {
   it("bundles the simulated example and it has what the screen shows", () => {
@@ -38,5 +38,27 @@ describe("TuningReportView", () => {
     }
     expect(html).toContain("--max-num-seqs 128");
     expect(html).toContain("<svg");
+  });
+});
+
+describe("recommendedYaml", () => {
+  it("writes the settings under vLLM's flag names, defaults left out", () => {
+    const r = TUNING_EXAMPLES[0]!.report;
+    const yaml = recommendedYaml(r);
+    expect(yaml).toContain(`model: ${r.study.model}`);
+    expect(yaml).toContain("max-num-seqs: 128");
+    expect(yaml).toContain("gpu-memory-utilization: 0.92");
+  });
+
+  it("shows the partner's current settings when the plan had them", async () => {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { TuningReportView } = await import("./TuningReportView");
+    const r = structuredClone(TUNING_EXAMPLES[0]!.report);
+    r.recommendation!.has_current = true;
+    r.recommendation!.settings = r.recommendation!.settings.map((s) => ({ ...s, current: s.name === "max_num_seqs" ? 256 : s.value }));
+    const html = renderToStaticMarkup(createElement(TuningReportView, { report: r }));
+    expect(html).toContain("Yours now");
+    expect(html).toContain("<td>256</td>");
   });
 });
