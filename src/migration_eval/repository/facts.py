@@ -106,6 +106,27 @@ def context_length(config: dict[str, Any]) -> tuple[int | None, str]:
     return int(window * factor), f"{kind} RoPE scaling: max_position_embeddings {window} x factor {factor:g}"
 
 
+def shape(config: dict[str, Any]) -> dict[str, int | None]:
+    """The transformer's shape, which sizes the KV cache: layers, attention and KV heads, head
+    size. KV heads default to the attention heads (no grouped-query attention); the head size
+    to hidden_size / attention heads when the config doesn't give it."""
+
+    def number(key: str) -> int | None:
+        value = config.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+    heads = number("num_attention_heads")
+    head_dim = number("head_dim")
+    if head_dim is None and heads and number("hidden_size"):
+        head_dim = number("hidden_size") // heads
+    return {
+        "layers": number("num_hidden_layers"),
+        "attention_heads": heads,
+        "kv_heads": number("num_key_value_heads") or heads,
+        "head_dim": head_dim,
+    }
+
+
 def precision(config: dict[str, Any], dtypes: dict[str, int]) -> tuple[str | None, str | None]:
     """(precision, quantization method): "bf16", "fp8", "awq-int4", "bnb-4bit", ..."""
     qc = config.get("quantization_config")
@@ -192,6 +213,10 @@ def extract(snap: ModelSnapshot, card: str | None = None) -> Extracted:
 
     window, how = context_length(config) if from_file else (None, "config.json not readable (gated)")
     facts["context_length"] = Fact(value=window, **src["config"], verification="extracted" if window else "missing", confidence=1.0 if window else 0, note=how)
+
+    for name, value in shape(config if from_file else {}).items():  # MR-8: what sizing needs
+        facts[name] = Fact(value=value, **src["config"], verification="extracted" if value else "missing",
+                           confidence=1.0 if value else 0, note="" if value else "config.json not readable (gated)" if not from_file else "not in config.json")  # fmt: skip
 
     label, method = precision(config if from_file else (snap.hub_config or {}), snap.parameters_by_dtype)
     facts["precision"] = Fact(value=label, **src["config"], note=f"quantization: {method}" if method else "", confidence=config_confidence if label else 0, verification="extracted" if label else "missing")
