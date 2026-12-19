@@ -20,6 +20,15 @@ export interface SelfHostedModel {
   run_agreement: number | null;
 }
 
+/** Where the self-hosting models come from, and how current they are (MR-8). */
+export interface ModelSource {
+  kind: "repository" | "list"; // the model repository, or catalog/self_hosted_models.yaml
+  models: number;
+  withheld: number;
+  synced_at: string | null;
+  extracted_at: string | null;
+}
+
 /** A synced variant that isn't offered, and why (MR-8). */
 export interface WithheldModel {
   model: string;

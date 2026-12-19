@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { formatEstimate } from "../components/GpuReportView";
 import { formatDate } from "../format";
-import { ApiError, createServingPlan, deleteServingPlan, getRun, listGpuReports, listRuns, listSelfHostedModels, listServingPlans, listWithheldModels } from "./api";
+import { ApiError, createServingPlan, deleteServingPlan, getModelSource, getRun, listGpuReports, listRuns, listSelfHostedModels, listServingPlans, listWithheldModels } from "./api";
 import type { RunSummary } from "./api-types";
 import type { GpuReportInfo } from "./gpu-types";
 import { ModelPicker, groupModels } from "./ModelPicker";
-import type { SelfHostedModel, ServingPlanInfo, WithheldModel } from "./plan-types";
+import type { ModelSource, SelfHostedModel, ServingPlanInfo, WithheldModel } from "./plan-types";
 
 /** What a plan is made from: an upload's component, and the run that evaluated it when there is one. */
 export interface PlanSource {
@@ -17,6 +17,16 @@ export interface PlanSource {
 export interface PlanScreenProps {
   source?: PlanSource; // set when opened from a run's report
   onOpen: (info: ServingPlanInfo) => void;
+}
+
+/** Where the models come from, in words: so a partner can tell how current the list is. */
+export function describeSource(source: ModelSource): string {
+  if (source.kind === "list") {
+    return `${source.models} models from the hand-written list (catalog/self_hosted_models.yaml), not synced from Hugging Face.`;
+  }
+  const synced = source.synced_at ? `synced from Hugging Face ${formatDate(source.synced_at)}` : "not synced yet";
+  const withheld = source.withheld ? `, ${source.withheld} more not offered (see below)` : "";
+  return `${source.models} variants from the model repository, ${synced}${withheld}.`;
 }
 
 /**
@@ -33,6 +43,7 @@ export function PlanScreen({ source: given, onOpen }: PlanScreenProps) {
   const [model, setModel] = useState("");
   const [filter, setFilter] = useState("");
   const [withheld, setWithheld] = useState<WithheldModel[]>([]);
+  const [modelSource, setModelSource] = useState<ModelSource | null>(null);
   const [gpuReport, setGpuReport] = useState("");
   const [costCap, setCostCap] = useState("");
   const [slack, setSlack] = useState("1.0");
@@ -48,6 +59,7 @@ export function PlanScreen({ source: given, onOpen }: PlanScreenProps) {
     void loadPlans();
     listGpuReports().then(setGpuReports, () => setGpuReports([]));
     listWithheldModels().then(setWithheld, () => setWithheld([]));
+    getModelSource().then(setModelSource, () => setModelSource(null));
     if (!given) listRuns().then((all) => setRuns(all.filter((r) => r.state === "done")), fail("Could not load the runs."));
   }, [given, loadPlans]);
 
@@ -135,6 +147,7 @@ export function PlanScreen({ source: given, onOpen }: PlanScreenProps) {
 
           <label>
             Model to self-host
+            {modelSource && <span className="hint">{describeSource(modelSource)}</span>}
             <ModelPicker
               models={models}
               value={model}

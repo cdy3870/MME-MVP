@@ -113,3 +113,12 @@ def test_an_empty_repository_says_what_to_run(tmp_path, server):
     client = TestClient(create_app(tmp_path / "d", catalog / "catalog.yaml", model_repository=tmp_path / "empty"))
     r = client.get("/api/self-hosted-models")
     assert r.status_code == 503 and "repository sync" in r.json()["detail"]
+
+
+def test_the_source_says_where_the_models_come_from(server, repo_dir, tmp_path):  # noqa: F811
+    client, catalog, _, _ = server
+    source = client.get("/api/self-hosted-models/source").json()
+    assert source["kind"] == "repository" and source["models"] >= 5 and source["withheld"] >= 1
+    assert source["synced_at"] and source["extracted_at"]  # the fixture's sync wrote a report
+    plain = TestClient(create_app(tmp_path / "x", catalog / "catalog.yaml")).get("/api/self-hosted-models/source").json()
+    assert plain == {"kind": "list", "models": 3, "withheld": 0, "synced_at": None, "extracted_at": None}
