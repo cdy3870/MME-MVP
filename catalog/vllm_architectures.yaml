@@ -1,0 +1,27 @@
+# Model architectures (config.json `architectures`) that vLLM serves, for MR-8 (MOD-151).
+#
+# A stand-in for MR-3's servability check, which will read the list from the installed vLLM
+# version itself. Until then a synced model is offered for self-hosting only when its
+# architecture is here. Hand-maintained: add an architecture once vLLM's supported-models page
+# lists it as a text-generation model and a test load has worked.
+#
+# Checked against vLLM's supported-models list from memory, not re-verified; as_of is the day
+# this file was written.
+
+as_of: "2026-12-19"
+source_url: https://docs.vllm.ai/en/latest/models/supported_models.html
+architectures:
+  - LlamaForCausalLM
+  - MistralForCausalLM
+  - MixtralForCausalLM
+  - Qwen2ForCausalLM
+  - Qwen2MoeForCausalLM
+  - Qwen3ForCausalLM
+  - Qwen3MoeForCausalLM
+  - Gemma2ForCausalLM
+  - Gemma3ForCausalLM
+  - Phi3ForCausalLM
+  - DeepseekV2ForCausalLM
+  - DeepseekV3ForCausalLM
+  - GraniteForCausalLM
+  - Olmo2ForCausalLM
