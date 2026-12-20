@@ -27,12 +27,14 @@ export interface RecommendedSetting {
   changed: boolean;
   source: "starting point" | "rule" | "search";
   why: string;
+  current?: unknown; // what the partner runs today (when the plan had their GPU report)
 }
 
 export interface Recommendation {
   label: string;
   trial: number;
   from: string | null; // the starting point it is compared with
+  has_current?: boolean; // the partner's current settings are known
   settings: RecommendedSetting[];
   flags: string[];
 }
@@ -137,6 +139,18 @@ export interface CurrentTrial {
   params: Record<string, unknown>;
 }
 
+/** A finished trial, compactly (the tuner's progress file). */
+export interface FinishedTrial {
+  num: number;
+  kind: "baseline" | "rerun" | "starting point" | "search";
+  label: string;
+  status: string; // "feasible", "broke <limit>", "failed", "pruned"
+  feasible: boolean;
+  output_tok_per_s: number | null;
+  latency_p95_s: number | null;
+  ttft_p95_ms: number | null;
+}
+
 export interface TuningStatus {
   id: string;
   plan_id: string;
@@ -151,6 +165,7 @@ export interface TuningStatus {
   reruns_total: number | null;
   current: CurrentTrial[];
   trail: TrailStep[];
+  trials: FinishedTrial[]; // what has run so far
   started_at: string;
   finished_at: string | null;
   est_minutes: number | null;

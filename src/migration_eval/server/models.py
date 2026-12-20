@@ -134,6 +134,16 @@ class SelfHostedModel(ApiModel):
     run_agreement: float | None = None
 
 
+class ModelSource(ApiModel):
+    """Where the self-hosting models come from, and how current they are (MR-8)."""
+
+    kind: Literal["repository", "list"]  # the model repository, or catalog/self_hosted_models.yaml
+    models: int
+    withheld: int = 0
+    synced_at: datetime | None = None  # the last `repository sync` that finished
+    extracted_at: datetime | None = None  # the last `repository extract`
+
+
 class WithheldModel(ApiModel):
     """A synced variant that isn't offered, and why (MR-8)."""
 
@@ -212,6 +222,7 @@ class TuningStatus(ApiModel):
     reruns_total: int | None = None
     current: list[dict] = []  # the trial(s) running: {trial, kind, label, params}
     trail: list[dict] = []  # decision trail so far, as in the tuning report
+    trials: list[dict] = []  # finished trials: {num, kind, label, status, feasible, output_tok_per_s, latency_p95_s, ttft_p95_ms}
     started_at: datetime
     finished_at: datetime | None = None
     est_minutes: int | None = None  # rough, from the trial count

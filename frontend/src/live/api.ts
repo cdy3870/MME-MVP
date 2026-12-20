@@ -5,7 +5,7 @@
 import type { Report } from "../../../ts/report.v0";
 import type { ProviderStatus, RunRequest, RunStatus, RunSummary, UploadInfo } from "./api-types";
 import type { GpuReport, GpuReportInfo } from "./gpu-types";
-import type { SelfHostedModel, ServingPlan, ServingPlanInfo, ServingPlanRequest, WithheldModel } from "./plan-types";
+import type { ModelSource, SelfHostedModel, ServingPlan, ServingPlanInfo, ServingPlanRequest, WithheldModel } from "./plan-types";
 import type { TuningExecutorInfo, TuningReport, TuningRequest, TuningStatus } from "./tuning-types";
 
 /** A failed request. `message` is the server's `detail`, already worded for the user. */
@@ -114,6 +114,9 @@ export const deleteGpuReport = (id: string): Promise<void> => request(`/api/gpu/
 /** GET /api/self-hosted-models; with a run, each model carries the run's verdict on it. */
 export const listSelfHostedModels = (runId?: string): Promise<SelfHostedModel[]> =>
   request(`/api/self-hosted-models${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`);
+
+/** GET /api/self-hosted-models/source: the model repository or the hand-written list, and how current (MR-8). */
+export const getModelSource = (): Promise<ModelSource> => request("/api/self-hosted-models/source");
 
 /** GET /api/self-hosted-models/withheld: synced variants that aren't offered, and why (MR-8). */
 export const listWithheldModels = (): Promise<WithheldModel[]> => request("/api/self-hosted-models/withheld");

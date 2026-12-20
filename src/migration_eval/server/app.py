@@ -17,6 +17,7 @@ their errors into HTTP answers.
     DELETE /api/gpu/reports/{id}
     GET    /api/self-hosted-models   (?run_id=) -> list of `SelfHostedModel`, with the run's verdicts
     GET    /api/self-hosted-models/withheld -> list of `WithheldModel`: synced variants not offered, and why
+    GET    /api/self-hosted-models/source -> `ModelSource`: the repository or the hand-written list, and how current
     POST   /api/serving-plans        `ServingPlanRequest` -> `ServingPlanInfo` (201)
     GET    /api/serving-plans        -> list of `ServingPlanInfo`
     GET    /api/serving-plans/{id}   -> `ServingPlan` (the static sizing, MOD-139)
@@ -47,8 +48,10 @@ browser sees one origin, and a built frontend is served by this app itself.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +78,7 @@ from migration_eval.server.models import (
     RunRequest,
     RunStatus,
     RunSummary,
+    ModelSource,
     SelfHostedModel,
     WithheldModel,
     ServingPlan,
@@ -110,6 +114,25 @@ async def _read_capped(file: UploadFile, limit: int) -> bytes:
             raise RequestRejected(f"The file is larger than the {limit // (1024 * 1024)} MB limit.", 413)
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+def last_sync(repository: Path) -> datetime | None:
+    """When the last `repository sync` finished, from its report (MR-8)."""
+    reports = sorted((repository / "reports").glob("sync-*.json")) if (repository / "reports").exists() else []
+    for path in reversed(reports):
+        try:
+            finished = json.loads(path.read_text()).get("finished_at")
+        except (OSError, ValueError):
+            continue
+        if finished:
+            return datetime.fromisoformat(finished)
+    return None
+
+
+def last_extract(repository: Path) -> datetime | None:
+    """When the last `repository extract` wrote its models (the newest model file)."""
+    files = list((repository / "models").glob("*.json")) if (repository / "models").exists() else []
+    return datetime.fromtimestamp(max(p.stat().st_mtime for p in files), tz=timezone.utc) if files else None
 
 
 def _gpu_prices(catalog_path: Path) -> PriceTable | None:
@@ -281,6 +304,16 @@ def create_app(
                 run_agreement=match.agreement.rate if match else None,
             ))  # fmt: skip
         return out
+
+    @app.get("/api/self-hosted-models/source")
+    def self_hosted_model_source() -> ModelSource:
+        models = open_models()
+        if model_repository is None:
+            return ModelSource(kind="list", models=len(models.models))
+        return ModelSource(
+            kind="repository", models=len(models.models), withheld=len(getattr(models, "withheld", [])),
+            synced_at=last_sync(model_repository), extracted_at=last_extract(model_repository),
+        )  # fmt: skip
 
     @app.get("/api/self-hosted-models/withheld")
     def list_withheld_models() -> list[WithheldModel]:

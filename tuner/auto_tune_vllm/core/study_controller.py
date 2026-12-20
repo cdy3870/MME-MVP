@@ -861,6 +861,7 @@ class StudyController:
                 "reruns_total": reruns[1] if reruns else None,
                 "current": current,
                 "trail": [row.__dict__ for row in trail(self.study)],
+                "trials": progress.finished_trials(self.study),
             })  # fmt: skip
         except Exception as e:  # noqa: BLE001
             logger.warning("Could not write the progress file %s: %s", path, e)

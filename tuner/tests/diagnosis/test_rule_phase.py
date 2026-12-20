@@ -180,6 +180,7 @@ def test_tuning_report_for_the_ui(tmp_path):
     assert settings["gpu_memory_utilization"]["value"] == 0.92
     assert settings["gpu_memory_utilization"]["source"] in ("rule", "search")
     assert all(f.startswith("--") for f in rec["flags"])
+    assert rec["has_current"] is False and settings["max_num_seqs"]["current"] is None  # no GPU report in this plan
     assert [r["rule"] for r in doc["decision_trail"]] == ["queue-with-room", "kv-pressure"]
     assert doc["frozen"] == {"gpu_memory_utilization": 0.92}
     assert {p["kind"] for p in doc["points"]} >= {"baseline", "starting point", "search"}
@@ -238,6 +239,8 @@ def test_progress_file_follows_the_study(tmp_path, monkeypatch):
     assert any("rule" in kinds for _, _, kinds, _ in seen)  # a rule trial seen running
     final = json.loads(path.read_text())
     assert final["phase"] == "done" and final["trials_total"] == 8 and len(final["trail"]) == 2
+    assert {t["kind"] for t in final["trials"]} >= {"baseline", "starting point", "search"}
+    assert all(t["output_tok_per_s"] is not None and t["status"] not in ("running", "waiting") for t in final["trials"])
     assert final["updated_at"]
 
 
@@ -251,3 +254,19 @@ def test_no_progress_file_without_the_setting(tmp_path, monkeypatch):
         max_concurrent_trials=1, poll_interval=0
     )
     assert calls == []
+
+
+def test_tuning_report_compares_with_the_partners_current_settings(tmp_path):
+    """MOD-139 follow-up: with a "current" starting point (from their GPU report), every
+    recommended setting carries what they run today."""
+    from auto_tune_vllm.core.starting_points import StartingPoint
+    from auto_tune_vllm.reporting import tuning_report
+
+    config = _config(tmp_path)
+    config.starting_points = [*config.starting_points, StartingPoint("current", {"max_num_seqs": 256, "gpu_memory_utilization": 0.86})]
+    controller = StudyController(backend=SimulatedGpu(), study=optuna.create_study(direction="maximize"), config=config)
+    controller.run_optimization(max_concurrent_trials=1, poll_interval=0)
+    rec = tuning_report.build(controller.study, config)["recommendation"]
+    assert rec["has_current"] and rec["from"] == "sized"  # compared with the plan, and with what they run
+    settings = {s["name"]: s for s in rec["settings"]}
+    assert settings["max_num_seqs"]["current"] == 256 and settings["gpu_memory_utilization"]["current"] == 0.86

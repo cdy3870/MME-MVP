@@ -42,3 +42,13 @@ describe("optionLabel", () => {
     expect(optionLabel(m("Qwen/Qwen3-32B", { precision: null, license: null, parameters_b: 32.8 }))).toBe("Qwen/Qwen3-32B (32.8B)");
   });
 });
+
+describe("describeSource", () => {
+  it("says where the models come from and how current they are", async () => {
+    const { describeSource } = await import("./PlanScreen");
+    expect(describeSource({ kind: "list", models: 3, withheld: 0, synced_at: null, extracted_at: null })).toContain("hand-written list");
+    const repo = describeSource({ kind: "repository", models: 40, withheld: 7, synced_at: "2026-12-19T06:00:00Z", extracted_at: null });
+    expect(repo).toMatch(/^40 variants from the model repository, synced from Hugging Face .*, 7 more not offered/);
+    expect(describeSource({ kind: "repository", models: 0, withheld: 0, synced_at: null, extracted_at: null })).toContain("not synced yet");
+  });
+});

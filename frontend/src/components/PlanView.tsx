@@ -65,10 +65,10 @@ export function PlanView({ serving, verify }: { serving: ServingPlan; verify?: (
             note={sizing.gpu ? `${sizing.gpu.memory_gib} GiB each` : "See the notes below"}
             badge={<Estimated />}
           />
-          <EstimateTile label="Self-hosted, a month" estimate={sizing.monthly_cost} note="Running all the time" />
-          <EstimateTile label="Today, a month" estimate={plan.incumbent_monthly_cost} note={incumbent ? `${incumbent.provider}/${incumbent.model}` : "No run picked"} />
+          <EstimateTile label="Self-hosted" estimate={sizing.monthly_cost} note="Running all the time" />
+          <EstimateTile label="Today" estimate={plan.incumbent_monthly_cost} note={incumbent ? `${incumbent.provider}/${incumbent.model}` : "No run picked"} />
           <EstimateTile
-            label="Savings, a month"
+            label="Savings"
             estimate={plan.monthly_savings}
             note={plan.annual_savings ? `${formatEstimate(plan.annual_savings)}; below zero costs more` : undefined}
           />

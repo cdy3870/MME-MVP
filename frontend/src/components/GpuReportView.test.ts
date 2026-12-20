@@ -16,3 +16,10 @@ describe("formatEstimate", () => {
     expect(formatEstimate(est(0.5, 1.25, "USD per 1M tokens"))).toBe("$0.500–$1.25 per 1M tokens");
   });
 });
+
+describe("formatEstimate in GiB", () => {
+  it("rounds memory to something readable", () => {
+    expect(formatEstimate(est(0.20050048828125, 0.235107421875, "GiB"))).toBe("0.2 GiB");
+    expect(formatEstimate(est(7.6, 15.3, "GiB"))).toBe("7.6–15 GiB");
+  });
+});

@@ -84,6 +84,8 @@ def test_demo_study_end_to_end(tmp_path):
     done = _wait(client, status["id"])
     assert done["state"] == "done" and done["has_report"] and done["phase"] == "done"
     assert len(done["trail"]) == 2
+    assert len(done["trials"]) == len(json.loads(EXAMPLE.read_text())["points"])  # every trial, reruns included
+    assert {"num", "kind", "output_tok_per_s", "latency_p95_s"} <= set(done["trials"][0])
     report = client.get(f"/api/tuning/{status['id']}/report").json()
     assert report["schema_version"] == "tuning-v0" and "Demo" in report["notes"][0]
     assert [s["id"] for s in client.get("/api/tuning").json()] == [status["id"]]
