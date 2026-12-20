@@ -767,6 +767,7 @@ def serve_command(
     run_timeout: int = typer.Option(3600, "--run-timeout", help="With --executor batch: seconds a run may take before Batch stops it (min 60)."),
     tuner: str | None = typer.Option(None, "--tuner", help='MOD-139: run tuning studies on this machine\'s GPU with this command, e.g. "auto-tune-vllm" (its own environment, with AUTO_TUNE_VLLM_PYTHON set).'),
     tuner_demo: bool = typer.Option(False, "--tuner-demo", help="MOD-139: play an example tuning study back instead of running one (no GPU needed)."),
+    model_repository: Path | None = typer.Option(None, "--model-repository", file_okay=False, help="MR-8: offer the open-weight models in this folder (from `repository sync` and `extract`) for self-hosting plans, instead of catalog/self_hosted_models.yaml."),
 ) -> None:
     """Start the local server and UI: upload an export, run an evaluation, read the report.
 
@@ -828,7 +829,12 @@ def serve_command(
         typer.echo("Tuning studies are a demo: an example is played back, nothing runs on a GPU.")
 
     dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-    app_ = create_app(data_dir, catalog, frontend_dist=dist if dist.exists() else None, batch=batch, tuner=tuning_executor)
+    if model_repository is not None:
+        typer.echo(f"Self-hosting plans offer the model repository's models in {model_repository}")
+    app_ = create_app(
+        data_dir, catalog, frontend_dist=dist if dist.exists() else None, batch=batch, tuner=tuning_executor,
+        model_repository=model_repository,
+    )
 
     if batch is not None:
         typer.echo(f"Provider keys come from the Secrets Manager secret {batch.settings.keys_secret_id or '(none set in the job definition)'}")

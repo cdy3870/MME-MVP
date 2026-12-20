@@ -114,16 +114,32 @@ class GpuReportInfo(ApiModel):
 
 
 class SelfHostedModel(ApiModel):
-    """An open-weight model a plan can be made for (catalog/self_hosted_models.yaml)."""
+    """An open-weight model a plan can be made for: from the model repository (MR-8, `serve
+    --model-repository`), one entry per variant; else from catalog/self_hosted_models.yaml."""
 
-    model: str  # Hugging Face id, e.g. "Qwen/Qwen3-8B"
+    model: str  # Hugging Face id of what vLLM serves, e.g. "Qwen/Qwen3-8B-FP8"
     parameters_b: float
     max_context: int
+    # From the model repository (None from the hand-written list):
+    family: str | None = None  # the model the variant belongs to (its root repo)
+    name: str | None = None  # the model's display name, e.g. "Qwen3-8B"
+    role: str | None = None  # base, instruct, quantized, fine-tune
+    precision: str | None = None  # bf16, fp8, awq-int4, ...
+    license: str | None = None
+    tool_support: bool | None = None
     # With ?run_id=: the run's verdict on this model when it was one of the run's candidates
     # (e.g. served by an API provider), so the screen can say whether swapping is safe.
     run_candidate: str | None = None  # "together/Qwen/Qwen3-8B"
     run_verdict: str | None = None  # safe_to_swap, swap_with_caveats, do_not_swap, insufficient_data
     run_agreement: float | None = None
+
+
+class WithheldModel(ApiModel):
+    """A synced variant that isn't offered, and why (MR-8)."""
+
+    model: str
+    family: str
+    reasons: list[str]
 
 
 class ServingPlanRequest(ApiModel):

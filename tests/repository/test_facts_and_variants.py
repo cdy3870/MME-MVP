@@ -172,3 +172,22 @@ def test_extract_command(repo_dir):
     assert "2 models from 7 repos" in result.output and "[card_vs_files] Qwen/Qwen3-8B" in result.output
     empty = CliRunner().invoke(cli.app, ["repository", "extract", "--data-dir", str(repo_dir / "nothing")])
     assert empty.exit_code == 1 and "run `migration-eval repository sync` first" in empty.output
+
+
+def test_the_shape_that_sizes_the_kv_cache(repo_dir):
+    """MR-8: layers, heads and head size, from config.json; missing for a gated repo."""
+    extract_all(repo_dir)
+    by_repo = {v.repo: v for m in ("Qwen/Qwen3-8B-Base", "meta-llama/Llama-3.1-8B") for v in load_model(repo_dir, m).variants}
+    qwen = by_repo["Qwen/Qwen3-8B"].facts
+    assert (qwen["layers"].value, qwen["attention_heads"].value, qwen["kv_heads"].value, qwen["head_dim"].value) == (36, 32, 8, 128)
+    gated = by_repo["meta-llama/Llama-3.1-8B"].facts
+    assert gated["layers"].value is None and gated["layers"].verification == "missing"
+
+
+def test_head_size_falls_back_to_hidden_size():
+    from migration_eval.repository.facts import shape
+
+    assert shape({"num_hidden_layers": 32, "num_attention_heads": 32, "hidden_size": 4096}) == {
+        "layers": 32, "attention_heads": 32, "kv_heads": 32, "head_dim": 128,
+    }  # fmt: skip
+    assert shape({}) == {"layers": None, "attention_heads": None, "kv_heads": None, "head_dim": None}

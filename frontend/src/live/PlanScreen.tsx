@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { formatEstimate } from "../components/GpuReportView";
 import { formatDate } from "../format";
-import { ApiError, createServingPlan, deleteServingPlan, getRun, listGpuReports, listRuns, listSelfHostedModels, listServingPlans } from "./api";
+import { ApiError, createServingPlan, deleteServingPlan, getRun, listGpuReports, listRuns, listSelfHostedModels, listServingPlans, listWithheldModels } from "./api";
 import type { RunSummary } from "./api-types";
 import type { GpuReportInfo } from "./gpu-types";
-import type { SelfHostedModel, ServingPlanInfo } from "./plan-types";
+import { ModelPicker, groupModels } from "./ModelPicker";
+import type { SelfHostedModel, ServingPlanInfo, WithheldModel } from "./plan-types";
 
 /** What a plan is made from: an upload's component, and the run that evaluated it when there is one. */
 export interface PlanSource {
@@ -16,20 +17,6 @@ export interface PlanSource {
 export interface PlanScreenProps {
   source?: PlanSource; // set when opened from a run's report
   onOpen: (info: ServingPlanInfo) => void;
-}
-
-const VERDICT_WORDS: Record<string, string> = {
-  safe_to_swap: "safe to swap",
-  swap_with_caveats: "swap with caveats",
-  do_not_swap: "do not swap",
-  insufficient_data: "not enough data",
-};
-
-function modelLabel(m: SelfHostedModel): string {
-  const size = `${m.parameters_b}B`;
-  if (!m.run_verdict) return `${m.model} (${size})`;
-  const agreement = m.run_agreement == null ? "" : `, ${Math.round(m.run_agreement * 100)}% agreement`;
-  return `${m.model} (${size}): the run says ${VERDICT_WORDS[m.run_verdict] ?? m.run_verdict}${agreement}`;
 }
 
 /**
@@ -44,6 +31,8 @@ export function PlanScreen({ source: given, onOpen }: PlanScreenProps) {
   const [gpuReports, setGpuReports] = useState<GpuReportInfo[]>([]);
   const [plans, setPlans] = useState<ServingPlanInfo[] | null>(null);
   const [model, setModel] = useState("");
+  const [filter, setFilter] = useState("");
+  const [withheld, setWithheld] = useState<WithheldModel[]>([]);
   const [gpuReport, setGpuReport] = useState("");
   const [costCap, setCostCap] = useState("");
   const [slack, setSlack] = useState("1.0");
@@ -58,6 +47,7 @@ export function PlanScreen({ source: given, onOpen }: PlanScreenProps) {
   useEffect(() => {
     void loadPlans();
     listGpuReports().then(setGpuReports, () => setGpuReports([]));
+    listWithheldModels().then(setWithheld, () => setWithheld([]));
     if (!given) listRuns().then((all) => setRuns(all.filter((r) => r.state === "done")), fail("Could not load the runs."));
   }, [given, loadPlans]);
 
@@ -145,13 +135,19 @@ export function PlanScreen({ source: given, onOpen }: PlanScreenProps) {
 
           <label>
             Model to self-host
-            <select value={model} disabled={!models} onChange={(e) => setModel(e.target.value)}>
-              {models?.map((m) => (
-                <option key={m.model} value={m.model}>
-                  {modelLabel(m)}
-                </option>
-              ))}
-            </select>
+            <ModelPicker
+              models={models}
+              value={model}
+              onChange={setModel}
+              filter={filter}
+              onFilter={(next) => {
+                setFilter(next);
+                // Keep a choice the filter still shows; otherwise take the first one it shows.
+                const shown = models ? groupModels(models, next).flatMap((g) => g.models) : [];
+                if (!shown.some((m) => m.model === model)) setModel(shown[0]?.model ?? "");
+              }}
+              withheld={withheld}
+            />
             {models?.find((m) => m.model === model && m.run_verdict === "do_not_swap") && (
               <span className="hint">The run found this model not good enough for this traffic; tuning can&rsquo;t change that.</span>
             )}

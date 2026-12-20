@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime, timezone
 
 from migration_eval.gpu.open_models import OpenModels
+from migration_eval.repository.offer import RepositoryModels
 from migration_eval.gpu.prices import PriceTable
 from migration_eval.gpu.sizing import Targets, plan_study
 from migration_eval.profile import records_for_component
@@ -27,7 +28,7 @@ CONTEXT_FILE = "context.json"
 WORKLOAD_FILE = "workload.jsonl"
 
 
-def make_plan(store: Store, request: ServingPlanRequest, models: OpenModels, prices: PriceTable) -> ServingPlanInfo:
+def make_plan(store: Store, request: ServingPlanRequest, models: OpenModels | RepositoryModels, prices: PriceTable) -> ServingPlanInfo:
     """Size the plan and store it. Raise `RequestRejected` (400) when an input doesn't fit, and
     `NotFound` for an unknown upload, run or GPU report."""
     model = models.find(request.model)
