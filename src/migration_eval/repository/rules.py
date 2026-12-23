@@ -78,16 +78,32 @@ class Decision:
         return {"repo": self.repo, "included": self.included, "reasons": self.reasons}
 
 
-def decide(rules: InclusionRules, listing: Mapping[str, Any], parameters: int | None = None, has_size: bool = False) -> Decision:
+CAUSAL_LM_SUFFIX = "ForCausalLM"
+
+
+def decide(
+    rules: InclusionRules,
+    listing: Mapping[str, Any],
+    parameters: int | None = None,
+    has_size: bool = False,
+    architectures: list[str] | None = None,
+) -> Decision:
     """The decision for one model. `listing` is its entry in the Hub's model list (or its full
     info); `parameters` is the weight files' total (safetensors), and `has_size` says whether
-    the size has been looked up at all (False: decide on the list alone)."""
+    the details have been looked up at all (False: decide on the list alone).
+
+    A model with no task on the Hub (common on older popular repos, e.g. Mistral-7B-Instruct-
+    v0.3) passes the list stage; with its details, it is text generation when its config's
+    architecture is a causal language model (`...ForCausalLM`)."""
     repo = str(listing.get("id") or listing.get("modelId") or "")
     excluded: list[str] = []
 
     task = listing.get("pipeline_tag")
-    if task not in rules.pipeline_tags:
-        excluded.append(f"task is {task or 'not set'}, not {' or '.join(rules.pipeline_tags)}")
+    if task is None and "text-generation" in rules.pipeline_tags:
+        if has_size and not any(str(a).endswith(CAUSAL_LM_SUFFIX) for a in architectures or []):
+            excluded.append(f"no task on the Hub, and its architecture ({', '.join(architectures or []) or 'unknown'}) isn't a causal language model")
+    elif task not in rules.pipeline_tags:
+        excluded.append(f"task is {task}, not {' or '.join(rules.pipeline_tags)}")
 
     license_id = license_of(listing)
     if license_id is not None and license_id in rules.blocked_licenses:

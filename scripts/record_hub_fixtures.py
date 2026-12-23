@@ -3,7 +3,8 @@
 The tests replay these through `httpx.MockTransport`, so a change in what the Hub returns shows
 up as a failing test once the fixtures are recorded again:
 
-    python scripts/record_hub_fixtures.py        # writes tests/repository/fixtures/hub_recording.json
+    python scripts/record_hub_fixtures.py             # MR-1: tests/repository/fixtures/hub_recording.json
+    python scripts/record_hub_fixtures.py --variants  # MR-2: .../hub_recording_variants.json
 
 Anonymous (no token), so the gated model's files are recorded as the 401 the Hub gives without
 access. Only public model metadata, configs and model cards are recorded.
@@ -24,6 +25,16 @@ sys.path.insert(0, str(ROOT / "src"))
 from migration_eval.repository.hub import HubClient  # noqa: E402
 
 OUT = ROOT / "tests" / "repository" / "fixtures" / "hub_recording.json"
+OUT_VARIANTS = ROOT / "tests" / "repository" / "fixtures" / "hub_recording_variants.json"
+
+# MR-2: a family's variants (base, instruct, quantized copies by the maker and by others).
+VARIANTS = (
+    "Qwen/Qwen3-8B-Base",  # the base: no base_model
+    "Qwen/Qwen3-8B-AWQ",  # the maker's AWQ copy (packed I32 weights)
+    "Qwen/Qwen3-8B-FP8",  # the maker's FP8 copy
+    "RedHatAI/Qwen3-8B-FP8-dynamic",  # another org's FP8 copy (compressed-tensors)
+    "meta-llama/Llama-3.1-8B",  # a gated base: files are 401 without access
+)
 KEEP_HEADERS = ("content-type", "link", "location", "retry-after", "ratelimit", "ratelimit-policy", "x-repo-commit")
 
 MAKER_MODEL = "Qwen/Qwen3-8B"  # a maker's model: info and its three files
@@ -54,7 +65,27 @@ class Recorder(httpx.BaseTransport):
         return httpx.Response(response.status_code, headers=headers, content=body, request=request)
 
 
+def record_variants() -> None:
+    recorder = Recorder()
+    with HubClient(transport=recorder) as hub:
+        for repo in VARIANTS:
+            info = hub.model_info(repo)
+            for path in ("config.json", "README.md"):
+                try:
+                    hub.file(repo, info["sha"], path)
+                except Exception:  # noqa: BLE001 - a gated repo's 401 is what we record
+                    pass
+    OUT_VARIANTS.write_text(json.dumps({
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+        "note": "Real anonymous responses from huggingface.co, recorded by scripts/record_hub_fixtures.py --variants.",
+        "exchanges": recorder.exchanges,
+    }, indent=1) + "\n")  # fmt: skip
+    print(f"Wrote {len(recorder.exchanges)} exchanges to {OUT_VARIANTS} ({OUT_VARIANTS.stat().st_size // 1024} KB)")
+
+
 def main() -> None:
+    if "--variants" in sys.argv:
+        return record_variants()
     recorder = Recorder()
     with HubClient(transport=recorder) as hub:
         list(hub.list_models(author="Qwen", pipeline_tag="text-generation", limit=3, page_size=2))  # two pages

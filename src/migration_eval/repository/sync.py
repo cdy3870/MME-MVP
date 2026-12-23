@@ -45,6 +45,7 @@ class StateEntry(BaseModel):
     fetched_sha: str | None = None  # the commit we last fetched details for
     parameters: int | None = None  # from that fetch (safetensors total)
     size_known: bool = False  # whether that fetch happened (parameters may be None after it)
+    architectures: list[str] | None = None  # from that fetch: the task check for repos without one
     included: bool = False
     reasons: list[str] = []
     synced_at: str | None = None
@@ -79,6 +80,9 @@ class ModelSnapshot(BaseModel):
     card_data: dict[str, Any]
     config: dict[str, Any] | None  # config.json; the Hub's partial copy when the file is gated
     config_from: str  # "file" or "hub info"
+    # The Hub's own copy (architectures, model_type, tokenizer_config with the chat template):
+    # kept even when config.json was read, because the chat template is only here (MR-2).
+    hub_config: dict[str, Any] | None = None
     files: dict[str, FileRef]
     info_raw: dict[str, Any]  # the RawRef of the model-info response
     reasons: list[str]
@@ -166,7 +170,7 @@ def _snapshot(client: HubClient, raw: RawStore, info: dict[str, Any], reasons: l
         parameters_by_dtype=dict(safetensors.get("parameters") or {}), weights_bytes=safetensors.get("totalFileSize"),
         card_data=dict(info.get("cardData") or {}),
         config=config if config is not None else info.get("config"),
-        config_from="file" if config is not None else "hub info",
+        config_from="file" if config is not None else "hub info", hub_config=info.get("config"),
         files=files, info_raw=info_raw, reasons=reasons,
     )  # fmt: skip
 
@@ -203,14 +207,16 @@ def sync(
             if decision.included:
                 if entry.fetched_sha == listing.get("sha") and entry.size_known:
                     report.unchanged.append(repo)
-                    decision = decide(rules, listing, entry.parameters, has_size=True)
+                    decision = decide(rules, listing, entry.parameters, has_size=True, architectures=entry.architectures)
                 else:
                     info = client.model_info(repo)
                     parameters = (info.get("safetensors") or {}).get("total")
                     entry.fetched_sha, entry.parameters, entry.size_known = info.get("sha"), parameters, True
                     report.fetched.append(repo)
                     # The list entry wins on popularity and task: it is what today's decision is on.
-                    decision = decide(rules, {**info, **listing}, parameters, has_size=True)
+                    architectures = (info.get("config") or {}).get("architectures")
+                    entry.architectures = architectures
+                    decision = decide(rules, {**info, **listing}, parameters, has_size=True, architectures=architectures)
                     if decision.included:
                         snapshot = _snapshot(client, raw, info, decision.reasons, now)
                         _write_json(data_dir / "snapshots" / f"{_slug(repo)}.json", snapshot.model_dump_json(indent=2))

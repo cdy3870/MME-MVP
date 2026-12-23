@@ -198,3 +198,13 @@ def test_sync_command_with_only(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "1 taken in, 1 left out" in result.output and "over the 32B cap" in result.output
     assert load_snapshot(tmp_path, MAKER) is not None
+
+
+def test_a_model_without_a_task_is_judged_by_its_architecture():
+    """Older popular repos often have no task on the Hub (Mistral-7B-Instruct-v0.3 among them)."""
+    listing = {"id": "mistralai/Mistral-7B-Instruct-v0.3", "pipeline_tag": None, "downloads": 10, "likes": 0, "tags": []}
+    assert decide(RULES, listing).included  # the list alone can't tell: fetch the details
+    assert decide(RULES, listing, 7_248_023_552, has_size=True, architectures=["MistralForCausalLM"]).included
+    vision = decide(RULES, listing, 7_000_000_000, has_size=True, architectures=["LlavaForConditionalGeneration"])
+    assert not vision.included and "isn't a causal language model" in vision.reasons[0]
+    assert not decide(RULES, {**listing, "pipeline_tag": "image-text-to-text"}).included
