@@ -22,10 +22,12 @@ from migration_eval.run import (
     RunConfig,
     RunError,
     SpendMeter,
+    TokenEstimates,
     build_report,
     choose_candidates,
     evaluate_candidate,
     incumbent_offering,
+    logged_input_tokens,
     measure_baseline,
     metered,
     prepare,
@@ -269,6 +271,46 @@ def test_a_call_that_raises_gives_its_reservation_back():
     with pytest.raises(RateLimited):
         run(metered(limited, meter, priced())("openai", "m", request_with()))
     assert meter.spent_usd == pytest.approx(0.0)
+
+
+def test_the_logged_prompt_includes_what_anthropic_counts_apart_as_cached():
+    cached = {"input_tokens": 100, "output_tokens": 20, "cached_input_tokens": 900, "cache_write_input_tokens": 50}
+    assert logged_input_tokens(rec(1, provider="anthropic", model="claude", usage=cached)) == 1050
+    assert logged_input_tokens(rec(2, usage={**cached, "cache_write_input_tokens": None})) == 100  # OpenAI's includes its cache
+    assert logged_input_tokens(rec(3, usage=None)) is None
+
+
+def test_the_worst_case_comes_from_the_logged_usage():
+    logged = [rec(1), rec(2, usage={"input_tokens": 100, "output_tokens": 300})]
+    tokens = TokenEstimates.from_records(logged)
+    request = logged[0].request
+    # The logged 100 input tokens, with a margin for the model's tokenizer: more for another provider.
+    assert tokens.input_tokens("openai", "gpt-4o", request) == 121
+    assert tokens.input_tokens("anthropic", "other-model", request) == 151
+    assert tokens.input_tokens("openai", "m", request_with()) == len(request_with().model_dump_json()) // 4 + 1  # not logged
+    # No output limit: twice the longest logged answer, not 4,096; a request's own limit wins.
+    assert tokens.output_tokens(request) == 600 and tokens.output_tokens(request_with(50)) == 50
+    assert TokenEstimates.from_records([rec(1)]).output_bound == 256  # at least this much
+    assert TokenEstimates.from_records([rec(1, usage=None)]).output_bound == 4096  # nothing logged
+
+
+def test_a_cap_too_small_for_the_old_guess_fits_the_logged_usage_and_reuses_real_counts():
+    logged = [rec(1)]
+    meter = SpendMeter(0.005)  # less than one 4,096-token answer at $10/M ($0.041)
+    assert run(metered(ok(), meter, priced())("openai", "m", logged[0].request)).error == "spending cap reached"
+
+    tokens = TokenEstimates.from_records(logged)
+    meter = SpendMeter(0.005)
+    complete = metered(ok(input_tokens=90), meter, priced(), tokens)
+    assert run(complete("openai", "m", logged[0].request)).error is None and meter.refused == 0
+    assert tokens.input_tokens("openai", "m", logged[0].request) == 90  # what the model really counted, for its next replay
+    assert tokens.input_tokens("openai", "other", logged[0].request) == 121  # another model: the logged estimate
+
+
+def test_prepare_builds_the_estimates_from_the_components_records():
+    prepared = prepare(records(60), config())
+    assert prepared.tokens is not None and prepared.tokens.output_bound == 256
+    assert prepared.tokens.input_tokens("openai", "gpt-4o", prepared.sample[0].request) == 121
 
 
 # --- measure_baseline ---------------------------------------------------------------------
