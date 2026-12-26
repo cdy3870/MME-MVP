@@ -172,11 +172,13 @@ def parse_request(body: dict[str, Any], url: str) -> ParsedRequest:
 
 def _usage(u: dict[str, Any] | None) -> dict[str, int]:
     u = u or {}
-    # Anthropic's input_tokens excludes cached tokens; both are reported separately.
+    # Anthropic's input_tokens excludes the prompt cache: what was read from it and what was
+    # written to it are reported apart, and kept apart here.
     mapped = {
         "input_tokens": u.get("input_tokens"),
         "output_tokens": u.get("output_tokens"),
         "cached_input_tokens": u.get("cache_read_input_tokens"),
+        "cache_write_input_tokens": u.get("cache_creation_input_tokens"),
     }
     return {k: v for k, v in mapped.items() if v is not None}
 

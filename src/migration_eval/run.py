@@ -49,7 +49,7 @@ import json
 import os
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -107,6 +107,7 @@ class Prepared:
     profile: Profile
     incumbent: Incumbent
     sample: list[CallRecord]  # the same requests for every candidate, in time order
+    tokens: TokenEstimates | None = None  # bounds for the spend meter, from the logged usage
 
 
 @dataclass(frozen=True)
@@ -147,20 +148,98 @@ class SpendMeter:
         self.spent_usd += actual_usd
 
 
-CHARS_PER_TOKEN = 4  # a rough rule, used only to bound a request's input cost
-DEFAULT_OUTPUT_TOKENS = 4096  # assumed when a request sets no output limit
+CHARS_PER_TOKEN = 4  # a rough rule, used only to bound a request's input cost when its record has no usage
+DEFAULT_OUTPUT_TOKENS = 4096  # assumed when a request sets no output limit and nothing better is known
+SAME_PROVIDER_MARGIN = 1.2  # logged input tokens, sent to a model of the provider that logged them
+OTHER_PROVIDER_MARGIN = 1.5  # another provider's tokenizer and request format can count quite differently
+OUTPUT_MARGIN = 2.0  # times the longest logged answer, when a request sets no output limit
+MIN_OUTPUT_TOKENS = 256
 
 
-def metered(complete: CompleteFn, meter: SpendMeter, offering: Offering) -> CompleteFn:
+def logged_input_tokens(record: CallRecord) -> int | None:
+    """The whole prompt the provider counted for a logged call, cached parts included.
+
+    Anthropic's `input_tokens` leaves out what was read from or written to its prompt cache, so
+    those are added back; OpenAI's and Gemini's already include their cached tokens.
+    """
+    usage = record.usage
+    if usage is None or usage.input_tokens is None:
+        return None
+    if record.provider == "anthropic":
+        return usage.input_tokens + (usage.cached_input_tokens or 0) + (usage.cache_write_input_tokens or 0)
+    return usage.input_tokens
+
+
+def _request_key(request: Any) -> str:
+    return request.model_dump_json()
+
+
+@dataclass
+class TokenEstimates:
+    """How many tokens a call could use, before it is sent, for the spend meter's worst case (RUN-5).
+
+    Input, best source first:
+      1. what the same model really counted for the same request earlier in this run (the
+         baseline replays each request three times);
+      2. the logged count for the request (cached parts included), with a margin for the
+         model's tokenizer and request format: SAME_PROVIDER_MARGIN for the provider that logged
+         it, OTHER_PROVIDER_MARGIN for another;
+      3. the request's JSON length / CHARS_PER_TOKEN, for a record without usage.
+
+    Output: the request's own limit when it sets one. Otherwise OUTPUT_MARGIN times the longest
+    answer logged for the component (at least MIN_OUTPUT_TOKENS, at most DEFAULT_OUTPUT_TOKENS),
+    or DEFAULT_OUTPUT_TOKENS when nothing was logged. A call with no limit can still answer
+    longer than that, so the cap bounds what the run expects to spend rather than every case.
+    """
+
+    logged: dict[str, CallRecord]  # by request
+    output_bound: int
+    seen: dict[tuple[str, str, str], int] = field(default_factory=dict)  # (provider, model, request) -> real input tokens
+
+    @classmethod
+    def from_records(cls, records: list[CallRecord]) -> TokenEstimates:
+        outputs = [r.usage.output_tokens for r in records if r.usage is not None and r.usage.output_tokens is not None]
+        bound = DEFAULT_OUTPUT_TOKENS
+        if outputs:
+            bound = min(DEFAULT_OUTPUT_TOKENS, max(MIN_OUTPUT_TOKENS, round(max(outputs) * OUTPUT_MARGIN)))
+        return cls(logged={_request_key(r.request): r for r in records}, output_bound=bound)
+
+    def input_tokens(self, provider: str, model: str, request: Any) -> int:
+        key = _request_key(request)
+        if (provider, model, key) in self.seen:
+            return self.seen[(provider, model, key)]
+        record = self.logged.get(key)
+        logged = logged_input_tokens(record) if record is not None else None
+        if logged is not None:
+            margin = SAME_PROVIDER_MARGIN if provider == record.provider else OTHER_PROVIDER_MARGIN
+            return round(logged * margin) + 1
+        return len(key) // CHARS_PER_TOKEN + 1
+
+    def output_tokens(self, request: Any) -> int:
+        limit = request.parameters.max_output_tokens if request.parameters else None
+        return limit or self.output_bound
+
+    def observe(self, provider: str, model: str, request: Any, result: ReplayResult) -> None:
+        """Remember what the model really counted, for its next call with this request."""
+        if result.input_tokens is not None:
+            self.seen[(provider, model, _request_key(request))] = result.input_tokens
+
+
+def metered(complete: CompleteFn, meter: SpendMeter, offering: Offering, tokens: TokenEstimates | None = None) -> CompleteFn:
     """Wrap `complete` so each call is checked against the cap first, using the worst case cost
-    (the request's input tokens plus the output limit, at `offering`'s prices), and recorded after.
+    (`tokens`' input and output bounds at `offering`'s prices; without `tokens`, the request's JSON
+    length and its output limit or DEFAULT_OUTPUT_TOKENS), and recorded after.
     A call that would pass the cap is not sent: it returns a ReplayResult with an `error`.
     """
 
     async def wrapper(provider: str, model: str, request: Any) -> ReplayResult:
-        input_tokens = len(request.model_dump_json()) // CHARS_PER_TOKEN + 1
-        limit = request.parameters.max_output_tokens if request.parameters else None
-        worst_case = request_cost(offering, input_tokens, limit or DEFAULT_OUTPUT_TOKENS)
+        if tokens is not None:
+            input_tokens, output_tokens = tokens.input_tokens(provider, model, request), tokens.output_tokens(request)
+        else:
+            input_tokens = len(_request_key(request)) // CHARS_PER_TOKEN + 1
+            limit = request.parameters.max_output_tokens if request.parameters else None
+            output_tokens = limit or DEFAULT_OUTPUT_TOKENS
+        worst_case = request_cost(offering, input_tokens, output_tokens)
 
         if not meter.can_afford(worst_case):
             meter.refused += 1
@@ -175,6 +254,8 @@ def metered(complete: CompleteFn, meter: SpendMeter, offering: Offering) -> Comp
 
         if result.input_tokens is not None and result.output_tokens is not None:
             meter.record(request_cost(offering, result.input_tokens, result.output_tokens) - worst_case)
+        if tokens is not None:
+            tokens.observe(provider, model, request, result)
         return result
 
     return wrapper
@@ -199,7 +280,10 @@ def prepare(records: list[CallRecord], config: RunConfig) -> Prepared:
         raise RunError(f"could not tell which model component {config.component!r} runs on")
 
     sample = select_sample(component_records, TIER_SAMPLE_SIZE[config.tier], config.seed)
-    return Prepared(records=component_records, profile=profile, incumbent=profile.incumbent, sample=sample)
+    return Prepared(
+        records=component_records, profile=profile, incumbent=profile.incumbent, sample=sample,
+        tokens=TokenEstimates.from_records(component_records),
+    )  # fmt: skip
 
 
 def choose_candidates(
@@ -256,7 +340,7 @@ async def measure_baseline(
     incumbent = prepared.incumbent
     complete = make_complete(incumbent.provider)  # the factory is told where the traffic came from
     if meter is not None and incumbent_offering is not None:
-        complete = metered(complete, meter, incumbent_offering)
+        complete = metered(complete, meter, incumbent_offering, prepared.tokens)
 
     runs = await replay_incumbent(
         prepared.sample, incumbent.provider, incumbent.model, complete, speed=config.replay_speed,
@@ -324,7 +408,7 @@ async def evaluate_candidate(
     """
     send = make_complete(prepared.incumbent.provider)  # the factory is told where the traffic came from
     if meter is not None:
-        send = metered(send, meter, offering)
+        send = metered(send, meter, offering, prepared.tokens)
 
     async def complete(provider: str, model: str, request: Any) -> ReplayResult:
         if should_cancel():
