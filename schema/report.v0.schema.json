@@ -66,6 +66,17 @@
       "items": {
         "$ref": "#/$defs/CallFailure"
       }
+    },
+    "judge": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Judge"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Null or absent when correctness was not judged."
     }
   },
   "$defs": {
@@ -154,6 +165,17 @@
             "null"
           ],
           "minimum": 0
+        },
+        "correctness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Correctness"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null or absent when correctness was not judged."
         }
       }
     },
@@ -242,6 +264,14 @@
         "min_category_requests": {
           "type": "integer",
           "minimum": 0
+        },
+        "correctness_margin": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "A candidate whose correctness interval is entirely more than this below the incumbent's rate is \"do not swap\"; one whose lower bound is, gets a caveat. Null or absent in reports made before EVL-9."
         }
       }
     },
@@ -474,6 +504,17 @@
           "items": {
             "$ref": "#/$defs/CheckFailure"
           }
+        },
+        "correctness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Correctness"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null or absent when correctness was not judged."
         }
       }
     },
@@ -535,6 +576,173 @@
           "type": "integer",
           "minimum": 1,
           "description": "How many calls failed with this message."
+        }
+      }
+    },
+    "CategoryCorrectness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "correct",
+        "n",
+        "rate",
+        "ci_low",
+        "ci_high"
+      ],
+      "properties": {
+        "category": {
+          "type": "string",
+          "minLength": 1
+        },
+        "correct": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Null when n is 0."
+        },
+        "ci_low": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Bootstrap 95% interval."
+        },
+        "ci_high": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Bootstrap 95% interval."
+        }
+      }
+    },
+    "Correctness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "correct",
+        "partly_correct",
+        "wrong",
+        "unjudged",
+        "n",
+        "rate",
+        "ci_low",
+        "ci_high",
+        "by_category"
+      ],
+      "description": "How often the model's outputs were right for their requests, as labelled by the judge (EVL-9). Counts only: the labels and their reasons are kept apart from the report, with the partner's data.",
+      "properties": {
+        "correct": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partly_correct": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "wrong": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unjudged": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Outputs with no label: calls the run did not make, or a judge call that failed."
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Outputs with a label."
+        },
+        "rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Share of labelled outputs that are correct (partly correct counts as not). Null when n is 0."
+        },
+        "ci_low": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Bootstrap 95% interval."
+        },
+        "ci_high": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Bootstrap 95% interval."
+        },
+        "by_category": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CategoryCorrectness"
+          }
+        }
+      }
+    },
+    "Judge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "model",
+        "prompt_version",
+        "rubric",
+        "temperature"
+      ],
+      "description": "The judge that labelled correctness (EVL-9), pinned so a score can be traced and re-run.",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "prompt_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rubric": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The component's own rubric, when it had one."
+        },
+        "temperature": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Null: the model's own sampling."
         }
       }
     }

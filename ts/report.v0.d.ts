@@ -34,6 +34,10 @@ export interface Report {
    * The most common reasons calls failed, for the baseline and for each candidate, so a run where everything failed says why. Each message is the provider's error text cut to 200 characters; it never includes request headers or keys. An empty list when no call failed.
    */
   errors: CallFailure[];
+  /**
+   * Null or absent when correctness was not judged.
+   */
+  judge?: Judge | null;
 }
 /**
  * Which catalog the candidates came from, so a report can be reproduced (CAT-6).
@@ -53,6 +57,10 @@ export interface Incumbent {
   model: string;
   latency: LatencySummary;
   cost_per_request_usd: number | null;
+  /**
+   * Null or absent when correctness was not judged.
+   */
+  correctness?: Correctness | null;
 }
 export interface LatencySummary {
   /**
@@ -68,6 +76,52 @@ export interface LatencySummary {
    * Calls that errored, left out of the percentiles.
    */
   failed: number;
+}
+/**
+ * How often the model's outputs were right for their requests, as labelled by the judge (EVL-9). Counts only: the labels and their reasons are kept apart from the report, with the partner's data.
+ */
+export interface Correctness {
+  correct: number;
+  partly_correct: number;
+  wrong: number;
+  /**
+   * Outputs with no label: calls the run did not make, or a judge call that failed.
+   */
+  unjudged: number;
+  /**
+   * Outputs with a label.
+   */
+  n: number;
+  /**
+   * Share of labelled outputs that are correct (partly correct counts as not). Null when n is 0.
+   */
+  rate: number | null;
+  /**
+   * Bootstrap 95% interval.
+   */
+  ci_low: number | null;
+  /**
+   * Bootstrap 95% interval.
+   */
+  ci_high: number | null;
+  by_category: CategoryCorrectness[];
+}
+export interface CategoryCorrectness {
+  category: string;
+  correct: number;
+  n: number;
+  /**
+   * Null when n is 0.
+   */
+  rate: number | null;
+  /**
+   * Bootstrap 95% interval.
+   */
+  ci_low: number | null;
+  /**
+   * Bootstrap 95% interval.
+   */
+  ci_high: number | null;
 }
 export interface Sample {
   /**
@@ -103,6 +157,10 @@ export interface Thresholds {
   safe_margin: number;
   caveat_margin: number;
   min_category_requests: number;
+  /**
+   * A candidate whose correctness interval is entirely more than this below the incumbent's rate is "do not swap"; one whose lower bound is, gets a caveat. Null or absent in reports made before EVL-9.
+   */
+  correctness_margin?: number | null;
 }
 export interface Candidate {
   provider: string;
@@ -123,6 +181,10 @@ export interface Candidate {
   cost: Cost;
   conversion: Conversion;
   check_failures: CheckFailure[];
+  /**
+   * Null or absent when correctness was not judged.
+   */
+  correctness?: Correctness | null;
 }
 /**
  * Requests where the candidate agreed with the incumbent, with a bootstrap 95% confidence interval (EVL-6).
@@ -198,4 +260,20 @@ export interface CallFailure {
    * How many calls failed with this message.
    */
   count: number;
+}
+/**
+ * The judge that labelled correctness (EVL-9), pinned so a score can be traced and re-run.
+ */
+export interface Judge {
+  provider: string;
+  model: string;
+  prompt_version: string;
+  /**
+   * The component's own rubric, when it had one.
+   */
+  rubric: string | null;
+  /**
+   * Null: the model's own sampling.
+   */
+  temperature: number | null;
 }

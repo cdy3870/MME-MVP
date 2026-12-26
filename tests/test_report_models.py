@@ -55,7 +55,9 @@ def test_round_trip_keeps_the_report_unchanged(path: Path):
     data = json.loads(path.read_text())
     out = dump(Report.model_validate(data))
     assert not list(VALIDATOR.iter_errors(out))
-    assert out["candidates"] == data["candidates"] and out["noise_floor"] == data["noise_floor"]
+    # Fields added to the schema since the example was written come out as null; nothing else changes.
+    added = [{k: v for k, v in c.items() if k in original or v is not None} for c, original in zip(out["candidates"], data["candidates"])]
+    assert added == data["candidates"] and out["noise_floor"] == data["noise_floor"]
 
 
 def test_the_full_example_shows_every_verdict_and_a_dropped_candidate():

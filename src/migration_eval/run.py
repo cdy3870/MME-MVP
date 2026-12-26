@@ -6,6 +6,7 @@
       -> the incumbent replayed 3 times -> noise floor   (noise_floor.py)
       -> each candidate on the sample, stopping early    (early_sample.py)
       -> per request: deterministic checks, then compare (checks.py, judge.py later)
+      -> each output's correctness, labelled by a judge  (correctness.py, when the config has a judge)
       -> agreement overall and by category               (agreement.py)
       -> latency, cost, conversion flags                 (metrics.py, request_builders.py)
       -> a verdict                                       (verdict.py)
@@ -49,16 +50,17 @@ import json
 import os
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from migration_eval.agreement import agreement, agreement_by_category
+from migration_eval.agreement import Agreement, agreement, agreement_by_category
 from migration_eval.candidates import API_HOSTING, Constraints, dropped_for_report, stage_one, stage_two
 from migration_eval.capture.grading import Grade, grade
 from migration_eval.catalog import CatalogError, Offering, catalog_provenance, load_catalog
 from migration_eval.checks import CheckResult, first_failure, run_checks
+from migration_eval.correctness import JUDGE_PROVIDER, CorrectnessJudge, Label, judge_info
 from migration_eval.early_sample import CandidateRun, run_candidate
 from migration_eval.metrics import LatencySummary, candidate_metrics, latency_summary
 from migration_eval.models import CallRecord, Report
@@ -67,7 +69,7 @@ from migration_eval.pricing import request_cost
 from migration_eval.profile import Incumbent, Profile, build_profile, records_for_component
 from migration_eval.replay import CompleteFn, ReplayResult, error_result, select_sample
 from migration_eval.request_builders import unconverted_for_report
-from migration_eval.verdict import Thresholds, Verdict, assign_verdict, explain_verdict
+from migration_eval.verdict import CorrectnessComparison, Thresholds, Verdict, assign_verdict, explain_verdict
 
 Tier = Literal["smoke", "full"]
 
@@ -78,6 +80,10 @@ ERRORS_SHOWN_PER_MODEL = 3  # how many distinct error messages the report keeps 
 # Given the provider the traffic was logged from, return the function that calls models.
 # (`request_builders.make_complete` is the real one; tests pass a fake.)
 CompleteFactory = Callable[[str], CompleteFn]
+
+# Told each model's correctness labels as they are made: (provider, model, [(request id, label)]).
+# The labels' reasons can quote the request, so they are kept with the partner's data, not in the report.
+LabelsSink = Callable[[str, str, list[tuple[str, Label]]], None]
 
 
 class RunError(Exception):
@@ -97,6 +103,8 @@ class RunConfig:
     window: timedelta = timedelta(days=7)  # the period the records cover, for the monthly prediction
     replay_speed: float = 1.0  # 1 is the logged pace, and the only speed at which latency is comparable
     seed: int = 1  # the same seed picks the same sample, so candidates are compared on the same requests
+    judge_model: str | None = None  # the correctness judge (EVL-9, correctness.JUDGE_MODEL); None: not judged
+    judge_rubric: str | None = None  # the component's own rubric for the judge, if it has one
 
 
 @dataclass(frozen=True)
@@ -129,6 +137,7 @@ class CandidateEvaluation:
     outcomes: list[bool]  # one per request run: did it agree with the incumbent?
     checks: list[list[CheckResult]]  # the deterministic checks for each request run
     cancelled: bool = False  # not finished because the run was stopped or hit its cap (RUN-6)
+    labels: list[Label] | None = None  # the judge's label per request run (EVL-9); None when not judged
 
 
 @dataclass
@@ -441,11 +450,36 @@ def _unfinished(offering: Offering) -> CandidateEvaluation:
     return CandidateEvaluation(offering=offering, run=run, outcomes=[], checks=[], cancelled=True)
 
 
+def correctness_summary(records: list[CallRecord], labels: list[Label]) -> tuple[dict[str, Any], Agreement]:
+    """The report's correctness counts for one model, and its correct rate for the verdict."""
+    judged = [(r, l) for r, l in zip(records, labels) if l.label is not None]
+    outcomes = [l.label == "correct" for _, l in judged]
+    overall = agreement(outcomes)
+    by_category = agreement_by_category([r for r, _ in judged], outcomes)
+    counts = Counter(l.label for _, l in judged)
+    summary = {
+        "correct": counts["correct"], "partly_correct": counts["partly_correct"], "wrong": counts["wrong"],
+        "unjudged": len(labels) - len(judged), "n": overall.n,
+        "rate": overall.rate, "ci_low": overall.ci_low, "ci_high": overall.ci_high,
+        "by_category": [
+            {"category": name, "correct": a.agreed, "n": a.n, "rate": a.rate, "ci_low": a.ci_low, "ci_high": a.ci_high}
+            for name, a in by_category.items()
+        ],
+    }  # fmt: skip
+    return summary, overall
+
+
 def _candidate_entry(
-    evaluation: CandidateEvaluation, prepared: Prepared, baseline: Baseline, thresholds: Thresholds
+    evaluation: CandidateEvaluation, prepared: Prepared, baseline: Baseline, thresholds: Thresholds,
+    incumbent_correct_rate: float | None = None,
 ) -> dict[str, Any]:
     run, offering = evaluation.run, evaluation.offering
     ran = prepared.sample[: len(evaluation.outcomes)]
+    correctness, comparison = None, None
+    if evaluation.labels is not None:
+        correctness, correct = correctness_summary(prepared.sample[: len(evaluation.labels)], evaluation.labels)
+        if incumbent_correct_rate is not None:
+            comparison = CorrectnessComparison(candidate=correct, incumbent_rate=incumbent_correct_rate)
 
     overall = agreement(evaluation.outcomes)
     by_category = {
@@ -461,10 +495,13 @@ def _candidate_entry(
         verdict = Verdict.INSUFFICIENT_DATA
         explanation = "The current model could not be measured against itself, so there is no noise floor to compare with."
     else:
-        verdict = assign_verdict(run, overall, by_category, baseline.noise_floor, thresholds, used_converted_requests=converted)
-        explanation = explain_verdict(
-            verdict, run, overall, baseline.noise_floor, thresholds, by_category=by_category, used_converted_requests=converted
+        verdict = assign_verdict(
+            run, overall, by_category, baseline.noise_floor, thresholds, used_converted_requests=converted, correctness=comparison
         )
+        explanation = explain_verdict(
+            verdict, run, overall, baseline.noise_floor, thresholds, by_category=by_category,
+            used_converted_requests=converted, correctness=comparison,
+        )  # fmt: skip
 
     failures = Counter(f.check for f in (first_failure(c) for c in evaluation.checks) if f is not None)
     return {
@@ -480,6 +517,7 @@ def _candidate_entry(
         "cost": {"total_usd": metrics.cost_usd, "per_request_usd": metrics.cost_per_request_usd},
         "conversion": conversion,
         "check_failures": [{"check": name, "requests": n} for name, n in sorted(failures.items())],
+        "correctness": correctness,
     }
 
 
@@ -498,6 +536,7 @@ def build_report(
     catalog_path: Path,
     incumbent_offering: Offering | None,
     now: datetime,
+    incumbent_labels: list[Label] | None = None,
 ) -> Report:
     """Assemble the `Report` (schema/report.v0.schema.json): per candidate the agreement overall
     and by category, latency, cost, conversion summary (`request_builders.unconverted_for_report`),
@@ -507,6 +546,10 @@ def build_report(
     """
     thresholds = Thresholds()
     provenance = catalog_provenance(catalog_path)
+    incumbent_correctness, incumbent_rate = None, None
+    if incumbent_labels is not None:
+        incumbent_correctness, correct = correctness_summary(prepared.sample, incumbent_labels)
+        incumbent_rate = correct.rate
 
     errors = _failures("baseline", [result for run in baseline.runs for result in run])
     for evaluation in evaluations:
@@ -523,6 +566,7 @@ def build_report(
                 "model": prepared.incumbent.model,
                 "latency": asdict(baseline.latency),
                 "cost_per_request_usd": baseline.cost_per_request_usd,
+                "correctness": incumbent_correctness,
             },
             "sample": {
                 "records_available": len(prepared.records),
@@ -532,9 +576,10 @@ def build_report(
             },
             "noise_floor": {"value": baseline.noise_floor, "runs": len(baseline.runs), "requests": len(prepared.sample)},
             "thresholds": asdict(thresholds),
-            "candidates": [_candidate_entry(e, prepared, baseline, thresholds) for e in evaluations],
+            "candidates": [_candidate_entry(e, prepared, baseline, thresholds, incumbent_rate) for e in evaluations],
             "dropped_candidates": dropped,
             "errors": errors,
+            "judge": judge_info(config.judge_model, config.judge_rubric) if config.judge_model else None,
         }
     )
 
@@ -551,6 +596,8 @@ async def run_evaluation(
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     meter: SpendMeter | None = None,
     on_progress: Callable[[int, int], None] | None = None,
+    judge_complete: CompleteFn | None = None,
+    on_labels: LabelsSink | None = None,
 ) -> Report:
     """Evaluate every candidate for one component and return the report.
 
@@ -568,8 +615,15 @@ async def run_evaluation(
     the baseline or a candidate starts, then once per finished request (retries are not counted
     again). The baseline's total is three replays of the sample; a candidate's is the sample, and
     it can end below that when early stopping drops the candidate.
+
+    With `config.judge_model`, every output is labelled for correctness (EVL-9) by `judge_complete`
+    (the judge's model, metered like every other call when the catalog prices it): a
+    "correctness baseline" stage after the baseline, and a "correctness <provider>/<model>" stage
+    after each candidate. Each model's labels go to `on_labels`; the report keeps only counts.
     """
     announce = on_stage or (lambda stage: None)
+    if config.judge_model and judge_complete is None:
+        raise RunError("the run has a correctness judge but nothing to call it with")
     if meter is None:
         meter = SpendMeter(config.spending_cap_usd)
     counts = {"done": 0, "total": 0}
@@ -597,19 +651,41 @@ async def run_evaluation(
     if meter.refused:
         raise RunError("the spending cap was reached before the current model's baseline finished")
 
+    judge = None
+    if config.judge_model:
+        judge_prices = incumbent_offering(catalog_path, Incumbent(JUDGE_PROVIDER, config.judge_model))
+        send = metered(judge_complete, meter, judge_prices) if judge_prices is not None else judge_complete  # type: ignore[arg-type]
+        judge = CorrectnessJudge(send, model=config.judge_model, rubric=config.judge_rubric)
+
+    async def judged(provider: str, model: str, records_run: list[CallRecord], outputs: list[ReplayResult]) -> list[Label]:
+        begin(len(outputs))
+        labels = await judge.label_all(records_run, outputs, request_done)  # type: ignore[union-attr]
+        if on_labels is not None:
+            on_labels(provider, model, [(r.id, label) for r, label in zip(records_run, labels)])
+        return labels
+
+    incumbent_labels = None
+    if judge is not None:
+        announce("correctness baseline")
+        incumbent_labels = await judged(prepared.incumbent.provider, prepared.incumbent.model, prepared.sample, baseline.runs[0])
+
     evaluations: list[CandidateEvaluation] = []
     for offering in candidates:
-        if should_cancel() or any(e.cancelled for e in evaluations):
+        if should_cancel() or meter.refused or any(e.cancelled for e in evaluations):
             evaluations.append(_unfinished(offering))
             continue
         announce(f"candidate {offering.provider}/{offering.model}")
         begin(len(prepared.sample))
-        evaluations.append(
-            await evaluate_candidate(offering, prepared, baseline, make_complete, config, comparator, should_cancel, meter, request_done)
-        )
+        evaluation = await evaluate_candidate(offering, prepared, baseline, make_complete, config, comparator, should_cancel, meter, request_done)
+        if judge is not None and evaluation.run.results:
+            announce(f"correctness {offering.provider}/{offering.model}")
+            refused_before = meter.refused
+            labels = await judged(offering.provider, offering.model, prepared.sample[: len(evaluation.run.results)], evaluation.run.results)
+            evaluation = replace(evaluation, labels=labels, cancelled=evaluation.cancelled or meter.refused > refused_before)
+        evaluations.append(evaluation)
 
     announce("report")
-    return build_report(config, prepared, baseline, evaluations, dropped, catalog_path, incumbent_prices, now())
+    return build_report(config, prepared, baseline, evaluations, dropped, catalog_path, incumbent_prices, now(), incumbent_labels)
 
 
 def write_report(report: Report, path: Path) -> None:
