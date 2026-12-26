@@ -68,6 +68,10 @@ export interface Usage {
   input_tokens?: number;
   output_tokens?: number;
   cached_input_tokens?: number;
+  /**
+   * Input tokens written to the provider's prompt cache, when it reports them apart from input_tokens (Anthropic).
+   */
+  cache_write_input_tokens?: number;
   reasoning_tokens?: number;
 }
 /**

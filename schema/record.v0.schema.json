@@ -89,6 +89,7 @@
         "input_tokens": { "type": "integer", "minimum": 0 },
         "output_tokens": { "type": "integer", "minimum": 0 },
         "cached_input_tokens": { "type": "integer", "minimum": 0 },
+        "cache_write_input_tokens": { "type": "integer", "minimum": 0, "description": "Input tokens written to the provider's prompt cache, when it reports them apart from input_tokens (Anthropic)." },
         "reasoning_tokens": { "type": "integer", "minimum": 0 }
       }
     },

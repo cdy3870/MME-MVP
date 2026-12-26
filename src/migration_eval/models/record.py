@@ -35,6 +35,13 @@ class Usage(BaseModel):
     input_tokens: Annotated[int | None, Field(ge=0)] = None
     output_tokens: Annotated[int | None, Field(ge=0)] = None
     cached_input_tokens: Annotated[int | None, Field(ge=0)] = None
+    cache_write_input_tokens: Annotated[
+        int | None,
+        Field(
+            description="Input tokens written to the provider's prompt cache, when it reports them apart from input_tokens (Anthropic).",
+            ge=0,
+        ),
+    ] = None
     reasoning_tokens: Annotated[int | None, Field(ge=0)] = None
 
 

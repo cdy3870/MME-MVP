@@ -182,13 +182,14 @@ def test_anthropic_response_with_tool_use_and_cache_usage():
             {"type": "text", "text": "Checking."},
             {"type": "tool_use", "id": "tu1", "name": "cancel", "input": {"order_id": "8841"}},
         ],
-        "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 900},
+        "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 900, "cache_creation_input_tokens": 50},
     }
     parsed = anthropic.parse_response(body)
     assert parsed.response["text"] == "Checking."
     assert parsed.response["tool_calls"] == [{"id": "tu1", "name": "cancel", "arguments": {"order_id": "8841"}}]
     assert parsed.response["finish_reason"] == "tool_calls"
-    assert parsed.usage == {"input_tokens": 100, "output_tokens": 20, "cached_input_tokens": 900}
+    # Cache reads and writes are both kept: Anthropic's input_tokens leaves them out.
+    assert parsed.usage == {"input_tokens": 100, "output_tokens": 20, "cached_input_tokens": 900, "cache_write_input_tokens": 50}
 
 
 def test_anthropic_stream_merges_blocks():
