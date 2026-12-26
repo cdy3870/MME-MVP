@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from migration_eval.capture.sink import record_to_json
+from migration_eval.replay import ReplayResult
 
 # tests/ has no __init__.py files, so pytest puts this directory on sys.path (prepend mode).
 from test_run import CATALOG_YAML, factory, records
@@ -168,3 +169,36 @@ def test_a_stop_still_writes_the_report(env, s3):
 def test_missing_settings_stop_before_anything_happens(env, s3):
     assert worker.run_worker({k: v for k, v in env.items() if k != "RUN_ID"}, s3, FakeSecrets(BOTH_KEYS)) == 2
     assert s3.written == {}
+
+
+def test_a_judged_run_uploads_its_correctness_labels_under_the_partner_key(env, s3):
+    """EVL-9: JUDGE_MODEL labels every output; the labels go beside the report, encrypted the same way."""
+
+    def judging(client, keys):
+        replays = factory()
+
+        def make(source):
+            replay = replays(source)
+
+            async def complete(provider, model, request):
+                if model == "claude-opus-5-5":
+                    return ReplayResult('{"label": "partly_correct", "reason": "misses one"}', None, 500, 20, 1.0, None)
+                return await replay(provider, model, request)
+
+            return complete
+
+        return make
+
+    code = worker.run_worker({**env, "JUDGE_MODEL": "claude-opus-5-5"}, s3, FakeSecrets(BOTH_KEYS), factory_builder=judging)
+    assert code == 0
+    body, extra = s3.written["partners/test/runs/run1/correctness.jsonl"]
+    rows = [json.loads(line) for line in body.decode().splitlines()]
+    assert rows and {r["label"] for r in rows} == {"partly_correct"} and extra == SSE
+    report = s3.json("report.json")
+    assert report["incumbent"]["correctness"]["partly_correct"] == report["incumbent"]["correctness"]["n"]
+    assert "misses one" not in json.dumps(report)
+
+
+def test_a_judged_run_without_the_anthropic_key_is_a_setup_error(env, s3):
+    code, _ = run({**env, "ALLOW": "openai", "JUDGE_MODEL": "claude-opus-5-5"}, s3, secret=json.dumps({"OPENAI_API_KEY": "sk-openai"}))
+    assert code == 1 and "ANTHROPIC_API_KEY" in s3.json("status.json")["error"]

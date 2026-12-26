@@ -196,6 +196,8 @@ class BatchRuns:
         spending_cap_usd: float,
         replay_speed: float,
         cost_cap_usd: float | None = None,
+        judge_model: str | None = None,
+        judge_rubric: str | None = None,
     ) -> str:
         """Submit the run; return the Batch job id."""
         env = {
@@ -209,6 +211,10 @@ class BatchRuns:
         }
         if cost_cap_usd is not None:
             env["COST_CAP_USD"] = repr(float(cost_cap_usd))
+        if judge_model:
+            env["JUDGE_MODEL"] = judge_model
+            if judge_rubric:
+                env["JUDGE_RUBRIC"] = judge_rubric
         try:
             response = self._batch.submit_job(
                 jobName=f"mme-{self.settings.partner}-{run_id[:12]}",
@@ -260,6 +266,15 @@ class BatchRuns:
                 return None
             raise _aws_error("Reading the report from S3", exc) from None
         return Report.model_validate_json(body)
+
+    def fetch_correctness_labels(self, run_id: str) -> bytes | None:
+        """The worker's correctness.jsonl (EVL-9), or None when the run wasn't judged."""
+        try:
+            return self._s3.get_object(Bucket=self.settings.bucket, Key=self._run_key(run_id, "correctness.jsonl"))["Body"].read()
+        except Exception as exc:
+            if _error_code(exc) in ("NoSuchKey", "404", "NotFound"):
+                return None
+            raise _aws_error("Reading the correctness labels from S3", exc) from None
 
     def terminate(self, job_id: str) -> None:
         try:

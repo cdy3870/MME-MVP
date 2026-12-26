@@ -10,6 +10,7 @@ their errors into HTTP answers.
     GET    /api/runs/{id}            -> `RunStatus`
     POST   /api/runs/{id}/cancel     -> `RunStatus`
     GET    /api/runs/{id}/report     -> the `Report` JSON (404 until done)
+    GET    /api/runs/{id}/correctness-labels -> the judge's label per output, JSON lines (404 if not judged)
     DELETE /api/runs/{id}
     POST   /api/gpu/reports          multipart gpu_profile.json (+ optional upload_id) -> `GpuReportInfo` (201)
     GET    /api/gpu/reports          -> list of `GpuReportInfo`
@@ -198,6 +199,10 @@ def create_app(
     def get_report(run_id: str) -> JSONResponse:
         # Sent as the stored JSON, so what the browser reads is exactly what write_report wrote.
         return JSONResponse(manager.report(run_id).model_dump(mode="json", by_alias=True))
+
+    @app.get("/api/runs/{run_id}/correctness-labels")
+    def get_correctness_labels(run_id: str) -> Response:
+        return Response(manager.correctness_labels(run_id), media_type="application/x-ndjson")
 
     @app.delete("/api/runs/{run_id}", status_code=204)
     def delete_run(run_id: str) -> Response:
