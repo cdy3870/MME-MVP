@@ -12,6 +12,10 @@ export interface ConfigureScreenProps {
 
 // How many different prompts each tier replays at most. These mirror run.TIER_SAMPLE_SIZE.
 const TIER_PROMPTS: Record<Tier, number> = { smoke: 50, full: 200 };
+// The correctness judge (EVL-9). These mirror correctness.JUDGE_PROVIDER and JUDGE_MODEL.
+const JUDGE_PROVIDER = "anthropic";
+const JUDGE_MODEL = "claude-opus-5-5";
+const MAX_RUBRIC_CHARS = 4000; // server.models.MAX_RUBRIC_CHARS
 
 /** Where a missing key goes: the server's environment, or the partner's secret for runs on AWS Batch. */
 function whereToSetKey(p: ProviderStatus): string {
@@ -40,6 +44,8 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
   const [costCap, setCostCap] = useState("");
   const [speed, setSpeed] = useState(String(suggestion));
   const [allow, setAllow] = useState<string[]>([]);
+  const [judge, setJudge] = useState(true);
+  const [rubric, setRubric] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -57,6 +63,8 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
   const capValue = Number(cap);
   const speedValue = Number(speed);
   const prompts = Math.min(info.replay_grade, TIER_PROMPTS[tier]);
+  const judgeKey = keyFor(JUDGE_PROVIDER);
+  const judging = judge && judgeKey?.key_configured === true;
 
   const problem =
     providers === null ? "Loading the providers…"
@@ -65,6 +73,7 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
     : costCap !== "" && !(Number(costCap) > 0) ? "The monthly cost cap must be more than 0 (or left empty)."
     : !(speedValue > 0) ? "The replay speed must be more than 0."
     : incumbentKey && !incumbentKey.key_configured ? `The current model's provider needs a key too: ${whereToSetKey(incumbentKey)}.`
+    : rubric.length > MAX_RUBRIC_CHARS ? `The rubric can be at most ${MAX_RUBRIC_CHARS.toLocaleString()} characters.`
     : null;
 
   function toggle(name: string, on: boolean) {
@@ -79,6 +88,7 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
         await startRun({
           upload_id: upload.id, component, tier, spending_cap_usd: capValue, allow,
           cost_cap_usd: costCap === "" ? null : Number(costCap), replay_speed: speedValue, confirmed: true,
+          judge: judging, judge_rubric: judging && rubric.trim() ? rubric.trim() : null,
         }),
       );
     } catch (e) {
@@ -143,6 +153,27 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
             <p className="hint">Keys are read from the server&rsquo;s environment. They are never typed here and never leave the server.</p>
           </fieldset>
 
+          <fieldset>
+            <legend>Correctness</legend>
+            <label className="check">
+              <input type="checkbox" disabled={!judgeKey?.key_configured} checked={judging} onChange={(e) => setJudge(e.target.checked)} />
+              <span>
+                Judge every output&rsquo;s correctness with Claude ({JUDGE_MODEL})
+                {judgeKey && !judgeKey.key_configured && <span className="hint"> — no key: {whereToSetKey(judgeKey)}</span>}
+              </span>
+            </label>
+            <p className="hint">
+              Agreement only says whether a candidate answers like the current model. The judge reads each request and one model&rsquo;s
+              output, and labels it correct, partly correct or wrong, for the current model too. Its calls count against the spending cap.
+            </p>
+            {judging && (
+              <label>
+                This component&rsquo;s rubric (optional)
+                <textarea rows={3} value={rubric} onChange={(e) => setRubric(e.target.value)} placeholder="For example: label each review finding valid, nitpick or wrong." />
+              </label>
+            )}
+          </fieldset>
+
           {incumbent && !allow.includes(incumbent) && (
             <p className="notice">
               The current model&rsquo;s provider, <strong>{incumbent}</strong>, will be contacted too: the run replays the current model to see how much it varies on its own.
@@ -167,6 +198,11 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
               This will send up to <strong>{prompts}</strong> different {prompts === 1 ? "prompt" : "prompts"} from <strong>{component}</strong> to{" "}
               <strong>{contacted.join(", ")}</strong>, each one to several models.
             </p>
+            {judging && (
+              <p>
+                To judge correctness, each prompt and every model&rsquo;s output will also go to <strong>{JUDGE_PROVIDER}</strong> ({JUDGE_MODEL}).
+              </p>
+            )}
             <p>
               Spending is capped at <strong>{usd(capValue)}</strong>. Once sent, a prompt cannot be taken back.
             </p>

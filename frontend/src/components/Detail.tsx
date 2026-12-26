@@ -1,6 +1,7 @@
 import type { Candidate, Report } from "../../../ts/report.v0";
 import { CHECK_LABEL, ms, pct, usdPer1k } from "../format";
 import { candidateKey } from "./Candidates";
+import { correctnessCounts, judgeLine } from "./Correctness";
 import { IntervalChart } from "./IntervalChart";
 import { Delta } from "./Summary";
 import { VerdictBadge } from "./VerdictBadge";
@@ -95,6 +96,47 @@ export function Detail({ report, candidate: c }: { report: Report; candidate: Ca
             </p>
           </div>
 
+          {c.correctness && (
+            <>
+              <h3>Correctness</h3>
+              <div className="card compare">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col"><span className="visually-hidden">Measure</span></th>
+                      <th scope="col" className="num">{candidateKey(c)}</th>
+                      <th scope="col" className="num">Current</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <th scope="row">Correct</th>
+                      <td className="num">
+                        {pct(c.correctness.rate)}
+                        <span className="sub">{pct(c.correctness.ci_low)} to {pct(c.correctness.ci_high)}</span>
+                      </td>
+                      <td className="num">{pct(incumbent.correctness?.rate ?? null)}</td>
+                    </tr>
+                    {c.correctness.by_category.map((cat) => (
+                      <tr key={cat.category}>
+                        <th scope="row">{cat.category}</th>
+                        <td className="num">
+                          {pct(cat.rate)}
+                          <span className="sub">{cat.n} outputs</span>
+                        </td>
+                        <td className="num">{pct(incumbent.correctness?.by_category.find((i) => i.category === cat.category)?.rate ?? null)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <p className="fineprint">
+                  {correctnessCounts(c.correctness)}. {judgeLine(report)} Partly correct counts as not correct. The judge saw each request and one
+                  output, never the other model&rsquo;s.
+                </p>
+              </div>
+            </>
+          )}
+
           <h3>Automatic checks that failed</h3>
           <div className="card">
             {c.check_failures.length === 0 ? (
@@ -123,6 +165,13 @@ export function Detail({ report, candidate: c }: { report: Report; candidate: Ca
             category of at least {thresholds.min_category_requests} requests is clearly below it, and it was sent the exact logged requests.
           </li>
           <li><strong>Swap with caveats</strong> otherwise: it is close, but one of those conditions is not met.</li>
+          {report.judge && thresholds.correctness_margin != null && (
+            <li>
+              With correctness judged: <strong>do not swap</strong> if the top of its correctness interval is more than{" "}
+              {pct(thresholds.correctness_margin, 0)} points below the current model&rsquo;s correct rate, and at best <strong>swap with caveats</strong> if the
+              bottom of it is.
+            </li>
+          )}
         </ul>
       </details>
     </section>

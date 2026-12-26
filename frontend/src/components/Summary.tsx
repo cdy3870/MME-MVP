@@ -1,5 +1,6 @@
 import type { Report, Verdict } from "../../../ts/report.v0";
 import { VERDICT_LABEL, VERDICT_ORDER, change, changeText, ms, pct, usdPer1k } from "../format";
+import { correctnessCounts, judgeLine } from "./Correctness";
 import { VerdictIcon } from "./VerdictBadge";
 
 function Tile({ label, value, note }: { label: string; value: React.ReactNode; note?: React.ReactNode }) {
@@ -71,6 +72,13 @@ export function Baseline({ report }: { report: Report }) {
           value={usdPer1k(incumbent.cost_per_request_usd)}
           note={`Replayed at ${sample.replay_speed}× the logged pace`}
         />
+        {incumbent.correctness && (
+          <Tile
+            label="Correct"
+            value={pct(incumbent.correctness.rate)}
+            note={`${correctnessCounts(incumbent.correctness)}. ${judgeLine(report) ?? ""}`}
+          />
+        )}
       </div>
     </section>
   );
