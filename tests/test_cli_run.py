@@ -91,3 +91,14 @@ def fake_or_make_complete(client, keys, source_provider):
         return ReplayResult(f"answer to {request.messages[-1].content}", None, 100, 20, 40.0, None)
 
     return complete
+
+
+def test_the_judge_decides_agreement_unless_exact_agreement_is_asked_for(tmp_path, catalog_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(cli, "make_complete", fake_make_complete)
+    env = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+    judged = invoke(tmp_path, catalog_path, "--yes", env=env)
+    assert "Agreement was decided by the judge" in judged.output
+    assert json.loads((tmp_path / "report.json").read_text())["judge"]["agreement_prompt_version"] == "equivalence-v1"
+    exact = invoke(tmp_path, catalog_path, "--yes", "--exact-agreement", env=env)
+    assert exact.exit_code == 0 and "Agreement was decided by the judge" not in exact.output
+    assert json.loads((tmp_path / "report.json").read_text())["judge"]["agreement_prompt_version"] is None

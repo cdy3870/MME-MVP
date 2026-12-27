@@ -48,7 +48,8 @@ from migration_eval.replay import CompleteFn, ReplayResult, call_with_retry
 JUDGE_PROVIDER = "anthropic"
 JUDGE_MODEL = "claude-opus-5-5"
 PROMPT_VERSION = "correctness-v1"
-JUDGE_MAX_OUTPUT_TOKENS = 2048
+JUDGE_MAX_OUTPUT_TOKENS = 4096  # room for a reasoning model to think before its JSON
+REPLY_SHOWN_CHARS = 200  # how much of an unreadable reply a label keeps, to see what the judge sent
 JUDGE_CONCURRENCY = 4
 LABELS = ("correct", "partly_correct", "wrong")
 NOT_MADE = ("spending cap reached", "run stopped")  # errors the run gives calls it did not send
@@ -137,15 +138,40 @@ def judge_request(request: ModelRequest, output: ReplayResult, rubric: str | Non
     })  # fmt: skip
 
 
+def without_thinking(text: str | None) -> str:
+    """The reply without a reasoning model's `<think>...</think>` (or an unfinished `<think>...`)."""
+    return re.sub(r"<think>.*?(</think>|$)", "", text or "", flags=re.DOTALL)
+
+
+def find_json(text: str | None, key: str, allowed: tuple[str, ...]) -> dict[str, Any] | None:
+    """The last JSON object in `text` whose `key` is one of `allowed` (so a finding's own "label"
+    inside the answer isn't mistaken for it). Tolerates what models put around it: a code fence,
+    a sentence, or reasoning (`<think>...</think>`, which may itself contain braces)."""
+    text = without_thinking(text)
+    decoder, found = json.JSONDecoder(), None
+    for start in (i for i, ch in enumerate(text) if ch == "{"):
+        try:
+            value, _ = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and value.get(key) in allowed:
+            found = value
+    return found
+
+
+def unreadable(text: str | None) -> str:
+    """Why a reply couldn't be used, with its start, so a judge that answers oddly can be seen."""
+    if not without_thinking(text).strip():
+        return "the judge's reply was empty (a reasoning model may have used its whole reply on thinking)"
+    shown = " ".join(text.split())[:REPLY_SHOWN_CHARS]
+    return f"the judge's reply could not be read: {shown!r}"
+
+
 def parse_reply(text: str | None) -> Label:
     """The judge's JSON reply as a Label; one that can't be read has no label, saying why."""
-    match = re.search(r"\{.*\}", text or "", re.DOTALL)  # tolerate a code fence or a stray word around it
-    try:
-        data = json.loads(match.group(0)) if match else None
-    except json.JSONDecodeError:
-        data = None
-    if not isinstance(data, dict) or data.get("label") not in LABELS:
-        return Label(None, "the judge's reply could not be read")
+    data = find_json(text, "label", LABELS)
+    if data is None:
+        return Label(None, unreadable(text))
     findings = tuple(
         {"finding": str(f.get("finding", "")), "label": str(f.get("label", ""))}
         for f in data.get("findings") or [] if isinstance(f, dict)

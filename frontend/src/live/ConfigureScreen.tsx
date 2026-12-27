@@ -50,6 +50,7 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
   const [rubric, setRubric] = useState("");
   const [judgeProvider, setJudgeProvider] = useState(JUDGE_PROVIDER);
   const [judgeModel, setJudgeModel] = useState("");
+  const [judgeAgreement, setJudgeAgreement] = useState(true);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -95,7 +96,7 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
           upload_id: upload.id, component, tier, spending_cap_usd: capValue, allow,
           cost_cap_usd: costCap === "" ? null : Number(costCap), replay_speed: speedValue, confirmed: true,
           judge: judging, judge_rubric: judging && rubric.trim() ? rubric.trim() : null,
-          judge_provider: judgeProvider, judge_model: judging ? chosenJudge : null,
+          judge_provider: judgeProvider, judge_model: judging ? chosenJudge : null, judge_agreement: judgeAgreement,
         }),
       );
     } catch (e) {
@@ -196,6 +197,18 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
                 </span>
               )}
             </label>
+            {judging && (
+              <label className="check">
+                <input type="checkbox" checked={judgeAgreement} onChange={(e) => setJudgeAgreement(e.target.checked)} />
+                <span>
+                  Also decide agreement with the judge
+                  <span className="hint">
+                    {" "}— compares outputs for substance in both orders, instead of requiring identical text. Leave on for free text such as
+                    reviews or answers; identical text is enough for structured output. About six judge calls per request per model.
+                  </span>
+                </span>
+              </label>
+            )}
             {judging && (
               <label>
                 This component&rsquo;s rubric (optional)

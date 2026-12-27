@@ -240,7 +240,7 @@ class RunManager:
                     run_id, records_uri=records_uri, component=request.component, allow=providers, tier=request.tier,
                     spending_cap_usd=request.spending_cap_usd, replay_speed=request.replay_speed, cost_cap_usd=request.cost_cap_usd,
                     judge_model=request.judge_model if request.judge else None, judge_rubric=request.judge_rubric,
-                    judge_provider=request.judge_provider,
+                    judge_provider=request.judge_provider, judge_agreement=request.judge_agreement,
                 )  # fmt: skip
             )
         except BatchUnavailable as exc:
@@ -374,6 +374,7 @@ class RunManager:
                 judge_model=request.judge_model if request.judge else None,
                 judge_provider=request.judge_provider,
                 judge_rubric=request.judge_rubric,
+                judge_agreement=request.judge_agreement,
             )
             labels: list[dict] = []
             async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:

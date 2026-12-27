@@ -21,6 +21,7 @@ high the noise floor is: the interval's upper bound is exactly 1 in that case.
 from __future__ import annotations
 
 import math
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from statistics import NormalDist
 
@@ -116,13 +117,16 @@ async def run_candidate(
     batch_size: int = BATCH_SIZE,
     min_requests: int = MIN_REQUESTS,
     max_requests: int = MAX_REQUESTS,
+    before_counting: Callable[[list[CallRecord], list[ReplayResult], list[list[ReplayResult]]], Awaitable[None]] | None = None,
     **replay_options: object,
 ) -> CandidateRun:
     """Replay the candidate on the sample in batches, stopping early when `should_stop`.
 
     Use the first `max_requests` records of `sample` (the same ones every candidate sees).
     After each batch, count agreements so far and check `should_stop`. Pass `replay_options`
-    (speed, limiter, ...) through to `replay.replay`.
+    (speed, limiter, ...) through to `replay.replay`. `before_counting(records, results,
+    incumbent_runs)` is awaited for each batch before it is counted: an LLM judge (EVL-5)
+    decides the batch's comparisons there, so the comparator can read them.
     """
     requests = sample[:max_requests]
     results: list[ReplayResult] = []
@@ -133,6 +137,8 @@ async def run_candidate(
         end = min(start + batch_size, len(requests))
         batch_results = await replay(requests[start:end], provider, model, complete, **replay_options)
         results.extend(batch_results)
+        if before_counting is not None:
+            await before_counting(requests[start:end], batch_results, [run[start:end] for run in incumbent_runs])
         agreed += count_agreements(batch_results, [run[start:end] for run in incumbent_runs], comparator)
 
         if end < len(requests) and should_stop(agreed, len(results), noise_floor, min_requests):

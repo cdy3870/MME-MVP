@@ -5,7 +5,7 @@ import type { Report } from "../../../ts/report.v0";
 import judged from "../../../schema/examples/report/valid/support_bot_with_correctness.json";
 import plain from "../../../schema/examples/report/valid/support_bot_all_verdicts.json";
 import { Candidates } from "./Candidates";
-import { correctnessCounts, judgeLine } from "./Correctness";
+import { comparisonText, correctnessCounts, judgeLine } from "./Correctness";
 import { Detail } from "./Detail";
 import { Baseline } from "./Summary";
 
@@ -20,6 +20,13 @@ describe("correctness in the report (EVL-9)", () => {
     const openrouter = { ...withJudge, judge: { ...withJudge.judge!, provider: "openrouter", model: "qwen/qwen3-235b-a22b", metered: false } };
     expect(judgeLine(openrouter)).toContain("Judged by openrouter/qwen/qwen3-235b-a22b");
     expect(judgeLine(openrouter)).toContain("weren't counted against the spending cap");
+  });
+
+  it("tallies the agreement judge's comparisons, most common first, and says how agreement was decided", () => {
+    expect(comparisonText({ tie: 6, equivalent: 140, "current model better": 4 })).toBe("140 equivalent, 6 tie, 4 current model better");
+    const byJudge = { ...withJudge, judge: { ...withJudge.judge!, agreement_prompt_version: "equivalence-v1" } };
+    expect(renderToStaticMarkup(createElement(Baseline, { report: byJudge }))).toContain("replays are equivalent, as judged by claude-opus-5-5");
+    expect(renderToStaticMarkup(createElement(Baseline, { report: withoutJudge }))).toContain("gives identical output across replays");
   });
 
   it("shows a Correct column beside agreement, and the current model's rate, only when judged", () => {

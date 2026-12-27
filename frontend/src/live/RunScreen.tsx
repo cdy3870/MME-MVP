@@ -29,6 +29,7 @@ function describe(stage: string): string {
   if (stage === "baseline") return "Measuring the current model (three replays)";
   if (stage === "report") return "Writing the report";
   if (stage === "correctness baseline") return "Judging the current model's correctness";
+  if (stage === "agreement baseline") return "Judging how consistent the current model is with itself";
   if (stage.startsWith("correctness ")) return `Judging ${stage.slice("correctness ".length)}'s correctness`;
   if (stage.startsWith("candidate ")) return `Testing ${stage.slice("candidate ".length)}`;
   return stage;

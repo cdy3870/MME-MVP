@@ -44,6 +44,7 @@ export interface RunRequest {
   judge_rubric: string | null; // the component's own rubric for the judge
   judge_provider: string; // "anthropic", or "openrouter" for a judge outside the candidates' model family
   judge_model: string | null; // required unless anthropic (its pinned judge)
+  judge_agreement: boolean; // the judge also decides agreement (EVL-5); false: identical text
 }
 
 export interface RunStatus {

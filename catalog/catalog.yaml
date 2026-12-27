@@ -60,18 +60,6 @@ offerings:
     as_of: "2026-10-24"
     source_url: https://docs.anthropic.com/en/docs/about-claude/pricing
 
-  - provider: anthropic
-    model: claude-fable-5-1
-    context_window: 200000
-    tool_support: true
-    regions: [us, eu]
-    prices_usd_per_million_tokens:
-      input: 15.00
-      output: 75.00
-      cached_input: 1.50
-    as_of: "2026-10-24"
-    source_url: https://docs.anthropic.com/en/docs/about-claude/pricing
-
   # --- OpenAI --------------------------------------------------------------------------
   # Recalled from memory (as of 2025); prices and ids may be stale.
   - provider: openai

@@ -64,6 +64,11 @@ def test_replies_are_read_and_unreadable_ones_have_no_label():
     fenced = parse_reply('```json\n{"label": "partly_correct", "reason": "One miss.", "findings": [{"finding": "null check", "label": "valid"}]}\n```')
     assert fenced.label == "partly_correct" and fenced.findings == ({"finding": "null check", "label": "valid"},)
     assert parse_reply("I think it's fine").label is None and parse_reply('{"label": "great"}').label is None
+    # A reasoning model's thinking first, braces and all, then its answer.
+    thought = parse_reply('<think>It says {"label": "wrong"}? No: {x}.</think>\n{"label": "partly_correct", "reason": "misses one"}')
+    assert thought == Label("partly_correct", "misses one")
+    assert "could not be read" in (r := parse_reply("I think it's fine").reason) and "I think it's fine" in r  # what it said, to see why
+    assert parse_reply("").reason.startswith("the judge's reply was empty")
 
 
 def test_failed_calls_are_wrong_and_calls_never_made_are_unjudged():
@@ -132,7 +137,8 @@ def test_the_judges_calls_count_against_the_cap(catalog_path):  # noqa: F811
     def spend(judge_model):
         meter, labelled = SpendMeter(100.0), []
         asyncio.run(run_evaluation(
-            records(120), catalog_path, config(cost_cap_usd=5.0, judge_model=judge_model), factory(), now=lambda: NOW, meter=meter,
+            # Correctness only: the agreement judge (EVL-5) makes calls of its own (test_equivalence.py).
+            records(120), catalog_path, config(cost_cap_usd=5.0, judge_model=judge_model, judge_agreement=False), factory(), now=lambda: NOW, meter=meter,
             judge_complete=correct_unless_bad, on_labels=lambda p, m, labels: labelled.extend(labels),
         ))  # fmt: skip
         return meter.spent_usd, len(labelled)

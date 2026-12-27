@@ -22,6 +22,14 @@ export function correctnessCounts(c: Correctness): string {
   return `${c.correct} correct, ${c.partly_correct} partly, ${c.wrong} wrong${unjudged}`;
 }
 
+/** The agreement judge's tally (EVL-5), most common first: "140 equivalent, 6 tie, 4 current model better". */
+export function comparisonText(comparisons: Record<string, number>): string {
+  return Object.entries(comparisons)
+    .sort((a, b) => b[1] - a[1])
+    .map(([how, n]) => `${n} ${how}`)
+    .join(", ");
+}
+
 /** Who judged, so a score can be traced: "claude-opus-5-5, prompt correctness-v1, with the component's rubric". */
 export function judgeLine(report: Report): string | null {
   const j = report.judge;

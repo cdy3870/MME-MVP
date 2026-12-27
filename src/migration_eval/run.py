@@ -7,6 +7,7 @@
       -> each candidate on the sample, stopping early    (early_sample.py)
       -> per request: deterministic checks, then compare (checks.py, judge.py later)
       -> each output's correctness, labelled by a judge  (correctness.py, when the config has a judge)
+         and agreement decided by the same judge model    (equivalence.py, EVL-5) instead of exact text
       -> agreement overall and by category               (agreement.py)
       -> latency, cost, conversion flags                 (metrics.py, request_builders.py)
       -> a verdict                                       (verdict.py)
@@ -27,8 +28,9 @@ Open decisions (see the notes on RUN-1 and RUN-4):
       categories and the check failures), so `request_outcomes` below replaces it for the report.
     * a `Comparator` receives two results and not the request, but the deterministic checks need
       the request, so they are applied in `request_outcomes`, before the comparator.
-    * until the judge (EVL-5) exists, the comparator is `same_output` (identical text), which only
-      suits structured components.
+    * without a judge the comparator is `same_output` (identical text), which only suits
+      structured components; with one (`judge_model`), agreement is the judge's (EVL-5) unless
+      `judge_agreement` is off.
     * the stages become resumable jobs under RUN-4, so this function should be a straight line of
       stage functions that can each be run, saved and skipped on resume
     * what `spending_cap_usd` covers (candidate calls, incumbent replays, the judge) and what a
@@ -46,6 +48,7 @@ Open decisions (see the notes on RUN-1 and RUN-4):
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 from collections import Counter
@@ -61,6 +64,8 @@ from migration_eval.capture.grading import Grade, grade
 from migration_eval.catalog import CatalogError, Offering, catalog_provenance, load_catalog
 from migration_eval.checks import CheckResult, first_failure, run_checks
 from migration_eval.correctness import JUDGE_PROVIDER, CorrectnessJudge, Label, judge_info
+from migration_eval.equivalence import PROMPT_VERSION as AGREEMENT_PROMPT_VERSION
+from migration_eval.equivalence import MAX_JUDGE_FAILURE_RATE, EquivalenceJudge
 from migration_eval.early_sample import CandidateRun, run_candidate
 from migration_eval.metrics import LatencySummary, candidate_metrics, latency_summary
 from migration_eval.models import CallRecord, Report
@@ -105,6 +110,7 @@ class RunConfig:
     seed: int = 1  # the same seed picks the same sample, so candidates are compared on the same requests
     judge_model: str | None = None  # the correctness judge (EVL-9, correctness.JUDGE_MODEL); None: not judged
     judge_provider: str = JUDGE_PROVIDER  # where the judge runs: anthropic, or openrouter for a non-Claude judge
+    judge_agreement: bool = True  # with a judge, it also decides agreement (EVL-5); off: exact text match
     judge_rubric: str | None = None  # the component's own rubric for the judge, if it has one
 
 
@@ -411,8 +417,11 @@ async def evaluate_candidate(
     should_cancel: Callable[[], bool] = lambda: False,
     meter: SpendMeter | None = None,
     on_request_done: Callable[[], None] | None = None,
+    equivalence: EquivalenceJudge | None = None,
 ) -> CandidateEvaluation:
     """Run one candidate with `early_sample.run_candidate` and turn its results into outcomes.
+    With `equivalence` (EVL-5), each batch's comparisons with the incumbent's runs are judged
+    before they are counted, and `comparator` should be `equivalence.comparator`.
     Stop when `should_cancel()` is true or the spend meter refuses, and return what finished,
     marked `cancelled`. `on_request_done` is called as each request finishes, for progress.
     """
@@ -428,6 +437,10 @@ async def evaluate_candidate(
     refused_before = meter.refused if meter is not None else 0
     floor = baseline.noise_floor if baseline.noise_floor is not None else 0.0  # 0 never stops a run early
 
+    async def judge_batch(records: list[CallRecord], results: list[ReplayResult], incumbent_runs: list[list[ReplayResult]]) -> None:
+        assert equivalence is not None
+        await equivalence.judge_pairs([(r.request, c, run[i]) for i, (r, c) in enumerate(zip(records, results)) for run in incumbent_runs])
+
     candidate_run = await run_candidate(
         offering.provider,
         offering.model,
@@ -438,6 +451,7 @@ async def evaluate_candidate(
         comparator,
         speed=config.replay_speed,
         on_request_done=on_request_done,
+        before_counting=judge_batch if equivalence is not None else None,
     )
     outcomes, checks = request_outcomes(prepared.sample, candidate_run.results, baseline, comparator)
 
@@ -472,7 +486,7 @@ def correctness_summary(records: list[CallRecord], labels: list[Label]) -> tuple
 
 def _candidate_entry(
     evaluation: CandidateEvaluation, prepared: Prepared, baseline: Baseline, thresholds: Thresholds,
-    incumbent_correct_rate: float | None = None,
+    incumbent_correct_rate: float | None = None, equivalence: EquivalenceJudge | None = None,
 ) -> dict[str, Any]:
     run, offering = evaluation.run, evaluation.offering
     ran = prepared.sample[: len(evaluation.outcomes)]
@@ -495,6 +509,8 @@ def _candidate_entry(
     elif baseline.noise_floor is None:
         verdict = Verdict.INSUFFICIENT_DATA
         explanation = "The current model could not be measured against itself, so there is no noise floor to compare with."
+        if equivalence is not None and equivalence.failures:
+            explanation += " Most of the agreement judge's comparisons failed: see the calls that failed."
     else:
         verdict = assign_verdict(
             run, overall, by_category, baseline.noise_floor, thresholds, used_converted_requests=converted, correctness=comparison
@@ -519,6 +535,10 @@ def _candidate_entry(
         "conversion": conversion,
         "check_failures": [{"check": name, "requests": n} for name, n in sorted(failures.items())],
         "correctness": correctness,
+        "comparisons": equivalence.counts(
+            [(output, replayed[i]) for i, output in enumerate(run.results) for replayed in baseline.runs],
+            better=("candidate better", "current model better"),
+        ) if equivalence is not None and run.results else None,
     }
 
 
@@ -539,6 +559,7 @@ def build_report(
     now: datetime,
     incumbent_labels: list[Label] | None = None,
     judge_metered: bool = True,
+    equivalence: EquivalenceJudge | None = None,
 ) -> Report:
     """Assemble the `Report` (schema/report.v0.schema.json): per candidate the agreement overall
     and by category, latency, cost, conversion summary (`request_builders.unconverted_for_report`),
@@ -554,6 +575,17 @@ def build_report(
         incumbent_rate = correct.rate
 
     errors = _failures("baseline", [result for run in baseline.runs for result in run])
+    if equivalence is not None:  # why the agreement judge's calls failed: the reason only, never the reply
+        errors += [
+            {"where": "agreement judge", "message": message, "count": n}
+            for message, n in sorted(equivalence.failures.items(), key=lambda item: -item[1])[:ERRORS_SHOWN_PER_MODEL]
+        ]  # fmt: skip
+    unjudged = Counter(
+        label.reason.split(":")[0] if "reply" in label.reason else label.reason[:200]
+        for labels in [incumbent_labels or [], *[e.labels or [] for e in evaluations]]
+        for label in labels if label.label is None and not label.reason.startswith("not judged")
+    )  # fmt: skip
+    errors += [{"where": "correctness judge", "message": m, "count": n} for m, n in unjudged.most_common(ERRORS_SHOWN_PER_MODEL)]
     for evaluation in evaluations:
         errors += _failures(f"{evaluation.offering.provider}/{evaluation.offering.model}", evaluation.run.results)
 
@@ -576,12 +608,20 @@ def build_report(
                 "replay_speed": config.replay_speed,
                 "seed": config.seed,
             },
-            "noise_floor": {"value": baseline.noise_floor, "runs": len(baseline.runs), "requests": len(prepared.sample)},
+            "noise_floor": {
+                "value": baseline.noise_floor, "runs": len(baseline.runs), "requests": len(prepared.sample),
+                "comparisons": equivalence.counts([
+                    (a, b) for i in range(len(prepared.sample)) for a, b in itertools.combinations([run[i] for run in baseline.runs], 2)
+                ], better=("one replay better", "one replay better")) if equivalence is not None else None,
+            },  # fmt: skip
             "thresholds": asdict(thresholds),
-            "candidates": [_candidate_entry(e, prepared, baseline, thresholds, incumbent_rate) for e in evaluations],
+            "candidates": [_candidate_entry(e, prepared, baseline, thresholds, incumbent_rate, equivalence) for e in evaluations],
             "dropped_candidates": dropped,
             "errors": errors,
-            "judge": judge_info(config.judge_model, config.judge_rubric, config.judge_provider, judge_metered) if config.judge_model else None,
+            "judge": {
+                **judge_info(config.judge_model, config.judge_rubric, config.judge_provider, judge_metered),
+                "agreement_prompt_version": AGREEMENT_PROMPT_VERSION if equivalence is not None else None,
+            } if config.judge_model else None,
         }
     )
 
@@ -653,11 +693,30 @@ async def run_evaluation(
     if meter.refused:
         raise RunError("the spending cap was reached before the current model's baseline finished")
 
-    judge, judge_prices = None, None
+    judge, judge_prices, equivalence = None, None, None
     if config.judge_model:
         judge_prices = incumbent_offering(catalog_path, Incumbent(config.judge_provider, config.judge_model))
         send = metered(judge_complete, meter, judge_prices) if judge_prices is not None else judge_complete  # type: ignore[arg-type]
         judge = CorrectnessJudge(send, model=config.judge_model, provider=config.judge_provider, rubric=config.judge_rubric)
+        if config.judge_agreement:  # EVL-5: the same model decides agreement, with its own prompt
+            equivalence = EquivalenceJudge(send, model=config.judge_model, provider=config.judge_provider, rubric=config.judge_rubric)
+            comparator = equivalence.comparator
+
+    if equivalence is not None and baseline.noise_floor is not None:
+        # The noise floor again, from the judge's verdicts on every pair of the incumbent's replays.
+        announce("agreement baseline")
+        pairs = [
+            (record.request, a, b)
+            for i, record in enumerate(prepared.sample)
+            for a, b in itertools.combinations([run[i] for run in baseline.runs], 2)
+        ]  # fmt: skip
+        begin(len(pairs))
+        await equivalence.judge_pairs(pairs, request_done)
+        tally = equivalence.counts([(a, b) for _, a, b in pairs])
+        failed = tally.get("judge failed", 0) / len(pairs) if pairs else 0.0
+        # A judge that mostly failed (no credits, unreadable replies) measured nothing: say so, not 0%.
+        floor = noise_floor(baseline.runs, comparator) if failed <= MAX_JUDGE_FAILURE_RATE else None
+        baseline = replace(baseline, noise_floor=floor)
 
     async def judged(provider: str, model: str, records_run: list[CallRecord], outputs: list[ReplayResult]) -> list[Label]:
         begin(len(outputs))
@@ -678,7 +737,9 @@ async def run_evaluation(
             continue
         announce(f"candidate {offering.provider}/{offering.model}")
         begin(len(prepared.sample))
-        evaluation = await evaluate_candidate(offering, prepared, baseline, make_complete, config, comparator, should_cancel, meter, request_done)
+        evaluation = await evaluate_candidate(
+            offering, prepared, baseline, make_complete, config, comparator, should_cancel, meter, request_done, equivalence
+        )
         if judge is not None and evaluation.run.results:
             announce(f"correctness {offering.provider}/{offering.model}")
             refused_before = meter.refused
@@ -688,7 +749,9 @@ async def run_evaluation(
 
     announce("report")
     metered_judge = judge is not None and judge_prices is not None
-    return build_report(config, prepared, baseline, evaluations, dropped, catalog_path, incumbent_prices, now(), incumbent_labels, metered_judge)
+    return build_report(
+        config, prepared, baseline, evaluations, dropped, catalog_path, incumbent_prices, now(), incumbent_labels, metered_judge, equivalence
+    )
 
 
 def write_report(report: Report, path: Path) -> None:
