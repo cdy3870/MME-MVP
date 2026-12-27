@@ -63,7 +63,11 @@ export function Baseline({ report }: { report: Report }) {
         <Tile
           label="Noise floor"
           value={floor.value == null ? "Not measured" : pct(floor.value)}
-          note="How often the current model agrees with itself. A candidate cannot be expected to do better."
+          note={
+            report.judge?.agreement_prompt_version
+              ? `How often the current model's replays are equivalent, as judged by ${report.judge.model}. A candidate cannot be expected to do better.`
+              : "How often the current model gives identical output across replays. A candidate cannot be expected to do better."
+          }
         />
         <Tile label="Median latency" value={ms(incumbent.latency.p50_ms)} note={`${incumbent.latency.n} calls`} />
         <Tile label="Slowest 5%" value={ms(incumbent.latency.p95_ms)} note="95th percentile" />

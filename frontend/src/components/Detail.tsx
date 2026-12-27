@@ -1,7 +1,7 @@
 import type { Candidate, Report } from "../../../ts/report.v0";
 import { CHECK_LABEL, ms, pct, usdPer1k } from "../format";
 import { candidateKey } from "./Candidates";
-import { correctnessCounts, judgeLine } from "./Correctness";
+import { comparisonText, correctnessCounts, judgeLine } from "./Correctness";
 import { IntervalChart } from "./IntervalChart";
 import { Delta } from "./Summary";
 import { VerdictBadge } from "./VerdictBadge";
@@ -52,6 +52,7 @@ export function Detail({ report, candidate: c }: { report: Report; candidate: Ca
           <h3>By request category</h3>
           <div className="card">
             <IntervalChart rows={rows} noiseFloor={floor.value} caption={`Agreement by request category for ${candidateKey(c)}`} />
+            {c.comparisons && <p className="fineprint">The judge&rsquo;s comparisons with the current model&rsquo;s replays: {comparisonText(c.comparisons)}.</p>}
           </div>
         </div>
 

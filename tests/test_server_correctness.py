@@ -90,3 +90,9 @@ def test_a_judge_on_openrouter_needs_a_model_and_goes_to_the_worker(client, aws,
     start(client, upload_id, judge=True, judge_provider="openrouter", judge_model="qwen/qwen3-235b-a22b")
     env = {e["name"]: e["value"] for e in aws.batch.submitted[-1]["containerOverrides"]["environment"]}
     assert (env["JUDGE_PROVIDER"], env["JUDGE_MODEL"]) == ("openrouter", "qwen/qwen3-235b-a22b")
+
+
+def test_exact_agreement_is_passed_to_the_worker(client, aws, upload_id):  # noqa: F811
+    start(client, upload_id, judge=True, judge_agreement=False)
+    env = {e["name"]: e["value"] for e in aws.batch.submitted[-1]["containerOverrides"]["environment"]}
+    assert env["JUDGE_AGREEMENT"] == "0"

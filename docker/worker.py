@@ -13,7 +13,8 @@ Environment:
     RESULT_BUCKET, RESULT_PREFIX; optional TIER (default smoke), SPEED (default 1), COST_CAP_USD,
     CATALOG (default catalog/catalog.yaml), WORK_DIR (default /work), JUDGE_MODEL, JUDGE_PROVIDER
     (default anthropic) and JUDGE_RUBRIC (EVL-9: label each output's correctness with that model;
-    needs the provider's key, and uploads correctness.jsonl beside the report).
+    needs the provider's key, and uploads correctness.jsonl beside the report); the judge also
+    decides agreement (EVL-5) unless JUDGE_AGREEMENT is 0.
 
     Provider keys (OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY) come from one of:
       * KEYS_SECRET_ID: a Secrets Manager secret holding a JSON object of those variables, read
@@ -222,6 +223,7 @@ async def _evaluate(
             judge_model=judge_model,
             judge_provider=judge_provider,
             judge_rubric=env.get("JUDGE_RUBRIC") or None,
+            judge_agreement=env.get("JUDGE_AGREEMENT", "1") != "0",
         )
     except ValueError as exc:
         raise SetupError(f"bad run settings: {exc}") from None

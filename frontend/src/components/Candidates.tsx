@@ -40,8 +40,10 @@ export function Candidates({ report, selectedKey, onSelect }: { report: Report; 
     <section aria-labelledby="cand-h">
       <h2 id="cand-h">Agreement with the current model</h2>
       <p className="section-note">
-        The share of requests where the candidate gave an equivalent answer. The dot is the result, the line is the range it could
-        plausibly be (95% interval). A candidate is only as good as the noise floor if its interval reaches that line.
+        The share of requests where the candidate gave an equivalent answer
+        {report.judge?.agreement_prompt_version ? ` (decided by ${report.judge.model}, comparing in both orders)` : " (identical output)"}. The dot is
+        the result, the line is the range it could plausibly be (95% interval). A candidate is only as good as the noise floor if its interval
+        reaches that line.
       </p>
 
       <div className="card">

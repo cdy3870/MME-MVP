@@ -199,6 +199,7 @@ class BatchRuns:
         judge_model: str | None = None,
         judge_rubric: str | None = None,
         judge_provider: str = "anthropic",
+        judge_agreement: bool = True,
     ) -> str:
         """Submit the run; return the Batch job id."""
         env = {
@@ -215,6 +216,8 @@ class BatchRuns:
         if judge_model:
             env["JUDGE_MODEL"] = judge_model
             env["JUDGE_PROVIDER"] = judge_provider
+            if not judge_agreement:
+                env["JUDGE_AGREEMENT"] = "0"
             if judge_rubric:
                 env["JUDGE_RUBRIC"] = judge_rubric
         try:

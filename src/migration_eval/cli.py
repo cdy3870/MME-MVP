@@ -540,6 +540,9 @@ def run_command(
     judge_model: str | None = typer.Option(
         None, "--judge-model", help=f"The judge's model (default {JUDGE_MODEL} on anthropic; required for another provider, e.g. an OpenRouter id)."
     ),
+    exact_agreement: bool = typer.Option(
+        False, "--exact-agreement", help="Decide agreement by identical text instead of the judge (enough for structured output)."
+    ),
 ) -> None:
     """Replay a component's logged calls against candidate models and write a report.
 
@@ -602,7 +605,7 @@ def run_command(
 
     config = RunConfig(
         component=component, tier=tier, spending_cap_usd=cap, allow_list=frozenset(allow), cost_cap_usd=cost_cap, replay_speed=speed,
-        judge_model=chosen_judge, judge_provider=judge_provider, judge_rubric=rubric,
+        judge_model=chosen_judge, judge_provider=judge_provider, judge_rubric=rubric, judge_agreement=not exact_agreement,
     )  # fmt: skip
 
     #   5. ask for confirmation with `_confirm_send` unless --yes; exit when the answer is no
@@ -664,7 +667,7 @@ def _confirm_send(
     """
     noun = "prompt" if record_count == 1 else "prompts"
     judged = (
-        f" Each prompt and every model's output will also go to {judge_provider} ({judge_model}) to judge correctness."
+        f" Each prompt and every model's output will also go to {judge_provider} ({judge_model}) to judge correctness and agreement."
         if judge_model else ""
     )  # fmt: skip
     return typer.confirm(
@@ -717,6 +720,8 @@ def format_run_summary(report: Report) -> str:
     ]
     if report.incumbent.correctness is not None:
         lines.append(f"The current model was correct {_correctness(report.incumbent.correctness)}.")
+    if report.judge is not None and report.judge.agreement_prompt_version:
+        lines.append(f"Agreement was decided by the judge ({report.judge.provider}/{report.judge.model}), not by identical text.")
     if report.judge is not None and report.judge.metered is False:
         lines.append(f"The judge ({report.judge.provider}/{report.judge.model}) isn't priced in the catalog, so its calls were not counted against the cap.")
 
