@@ -126,3 +126,19 @@ def test_a_judge_that_always_prefers_the_first_output_only_produces_ties(catalog
     cfg = config(cost_cap_usd=5.0, judge_model="m", judge_provider="openrouter")
     report = asyncio.run(run_evaluation(records(60), catalog_path, cfg, factory(answer=reworded()), now=lambda: NOW, judge_complete=position_biased))
     assert set(report.noise_floor.comparisons) == {"tie"}  # swapping the order flips its verdict, so every pair is a tie
+
+
+def test_a_judge_that_mostly_fails_leaves_the_noise_floor_unmeasured_and_says_why(catalog_path):  # noqa: F811
+    async def out_of_credits(provider, model, request):
+        if '"verdict"' in request.messages[0].content:
+            return ReplayResult(None, None, None, None, 1.0, "HTTP 402: This request would exceed your available credits")
+        return ReplayResult("<think>Hmm.", None, 10, 5, 1.0, None)  # ran out of room while thinking
+
+    cfg = config(cost_cap_usd=5.0, judge_model="m", judge_provider="openrouter")
+    report = asyncio.run(run_evaluation(records(60), catalog_path, cfg, factory(answer=reworded()), now=lambda: NOW, judge_complete=out_of_credits))
+    assert report.noise_floor.value is None  # not a 0% that looks like a measurement
+    assert all(c.verdict.root == "insufficient_data" and "agreement judge's comparisons failed" in c.explanation for c in report.candidates)
+    failures = {(e.where, e.message) for e in report.errors}
+    assert ("agreement judge", "the judge call failed: HTTP 402: This request would exceed your available credits") in failures
+    assert any(where == "correctness judge" and message.startswith("the judge's reply was empty") for where, message in failures)
+    assert "Hmm" not in json.dumps(report.model_dump(mode="json"))  # the reply itself stays out of the report

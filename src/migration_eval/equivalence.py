@@ -29,12 +29,12 @@ Open decisions:
 from __future__ import annotations
 
 import asyncio
-import json
-import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from migration_eval.correctness import JUDGE_MAX_OUTPUT_TOKENS, judge_temperature, render_output, render_request
+from migration_eval.correctness import JUDGE_MAX_OUTPUT_TOKENS, find_json, judge_temperature, render_output, render_request, unreadable
+
+MAX_JUDGE_FAILURE_RATE = 0.5  # above this share of failed judgments the noise floor isn't measured
 from migration_eval.models.record import ModelRequest
 from migration_eval.noise_floor import same_output
 from migration_eval.replay import CompleteFn, ReplayResult, call_with_retry
@@ -79,13 +79,8 @@ def equivalence_request(
 
 
 def parse_verdict(text: str | None) -> str | None:
-    match = re.search(r"\{.*\}", text or "", re.DOTALL)
-    try:
-        data = json.loads(match.group(0)) if match else None
-    except json.JSONDecodeError:
-        return None
-    verdict = data.get("verdict") if isinstance(data, dict) else None
-    return verdict if verdict in VERDICTS else None
+    data = find_json(text, "verdict", VERDICTS)
+    return data["verdict"] if data is not None else None
 
 
 def combine(forward: str | None, backward: str | None) -> tuple[bool, str]:
@@ -110,13 +105,18 @@ class EquivalenceJudge:
     concurrency: int = JUDGE_CONCURRENCY
     # (id(a), id(b)) -> (equivalent?, how, id of the output asked first): "first"/"second" are relative to it
     decided: dict[tuple[int, int], tuple[bool, str, int]] = field(default_factory=dict)
+    failures: dict[str, int] = field(default_factory=dict)  # why judge calls failed, for the report and the log
     _gate: asyncio.Semaphore | None = field(default=None, repr=False)
 
     async def _ask(self, request: ModelRequest, first: ReplayResult, second: ReplayResult) -> str | None:
         assert self._gate is not None
         async with self._gate:
             reply = await call_with_retry(self.complete, self.provider, self.model, equivalence_request(request, first, second, self.rubric, self.provider))
-        return None if reply.error is not None else parse_verdict(reply.text)
+        verdict = None if reply.error is not None else parse_verdict(reply.text)
+        if verdict is None:  # the reason without the reply itself, which can quote the request
+            why = f"the judge call failed: {reply.error}"[:200] if reply.error is not None else unreadable(reply.text).split(":")[0]
+            self.failures[why] = self.failures.get(why, 0) + 1
+        return verdict
 
     async def decide(self, request: ModelRequest, a: ReplayResult, b: ReplayResult) -> tuple[bool, str]:
         if a.error is not None or b.error is not None:

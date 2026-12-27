@@ -65,7 +65,7 @@ from migration_eval.catalog import CatalogError, Offering, catalog_provenance, l
 from migration_eval.checks import CheckResult, first_failure, run_checks
 from migration_eval.correctness import JUDGE_PROVIDER, CorrectnessJudge, Label, judge_info
 from migration_eval.equivalence import PROMPT_VERSION as AGREEMENT_PROMPT_VERSION
-from migration_eval.equivalence import EquivalenceJudge
+from migration_eval.equivalence import MAX_JUDGE_FAILURE_RATE, EquivalenceJudge
 from migration_eval.early_sample import CandidateRun, run_candidate
 from migration_eval.metrics import LatencySummary, candidate_metrics, latency_summary
 from migration_eval.models import CallRecord, Report
@@ -509,6 +509,8 @@ def _candidate_entry(
     elif baseline.noise_floor is None:
         verdict = Verdict.INSUFFICIENT_DATA
         explanation = "The current model could not be measured against itself, so there is no noise floor to compare with."
+        if equivalence is not None and equivalence.failures:
+            explanation += " Most of the agreement judge's comparisons failed: see the calls that failed."
     else:
         verdict = assign_verdict(
             run, overall, by_category, baseline.noise_floor, thresholds, used_converted_requests=converted, correctness=comparison
@@ -573,6 +575,17 @@ def build_report(
         incumbent_rate = correct.rate
 
     errors = _failures("baseline", [result for run in baseline.runs for result in run])
+    if equivalence is not None:  # why the agreement judge's calls failed: the reason only, never the reply
+        errors += [
+            {"where": "agreement judge", "message": message, "count": n}
+            for message, n in sorted(equivalence.failures.items(), key=lambda item: -item[1])[:ERRORS_SHOWN_PER_MODEL]
+        ]  # fmt: skip
+    unjudged = Counter(
+        label.reason.split(":")[0] if "reply" in label.reason else label.reason[:200]
+        for labels in [incumbent_labels or [], *[e.labels or [] for e in evaluations]]
+        for label in labels if label.label is None and not label.reason.startswith("not judged")
+    )  # fmt: skip
+    errors += [{"where": "correctness judge", "message": m, "count": n} for m, n in unjudged.most_common(ERRORS_SHOWN_PER_MODEL)]
     for evaluation in evaluations:
         errors += _failures(f"{evaluation.offering.provider}/{evaluation.offering.model}", evaluation.run.results)
 
@@ -699,7 +712,11 @@ async def run_evaluation(
         ]  # fmt: skip
         begin(len(pairs))
         await equivalence.judge_pairs(pairs, request_done)
-        baseline = replace(baseline, noise_floor=noise_floor(baseline.runs, comparator))
+        tally = equivalence.counts([(a, b) for _, a, b in pairs])
+        failed = tally.get("judge failed", 0) / len(pairs) if pairs else 0.0
+        # A judge that mostly failed (no credits, unreadable replies) measured nothing: say so, not 0%.
+        floor = noise_floor(baseline.runs, comparator) if failed <= MAX_JUDGE_FAILURE_RATE else None
+        baseline = replace(baseline, noise_floor=floor)
 
     async def judged(provider: str, model: str, records_run: list[CallRecord], outputs: list[ReplayResult]) -> list[Label]:
         begin(len(outputs))
