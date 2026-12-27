@@ -132,7 +132,8 @@ def test_the_judges_calls_count_against_the_cap(catalog_path):  # noqa: F811
     def spend(judge_model):
         meter, labelled = SpendMeter(100.0), []
         asyncio.run(run_evaluation(
-            records(120), catalog_path, config(cost_cap_usd=5.0, judge_model=judge_model), factory(), now=lambda: NOW, meter=meter,
+            # Correctness only: the agreement judge (EVL-5) makes calls of its own (test_equivalence.py).
+            records(120), catalog_path, config(cost_cap_usd=5.0, judge_model=judge_model, judge_agreement=False), factory(), now=lambda: NOW, meter=meter,
             judge_complete=correct_unless_bad, on_labels=lambda p, m, labels: labelled.extend(labels),
         ))  # fmt: skip
         return meter.spent_usd, len(labelled)

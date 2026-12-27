@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
+from typing_extensions import TypeAliasType
 
 
 class CatalogInfo(BaseModel):
@@ -59,6 +60,11 @@ class Sample(BaseModel):
     seed: int
 
 
+ComparisonsAdditionalProperty = TypeAliasType(
+    "ComparisonsAdditionalProperty", Annotated[int, Field(ge=0)]
+)
+
+
 class NoiseFloor(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -69,6 +75,12 @@ class NoiseFloor(BaseModel):
     ]
     runs: Annotated[int, Field(ge=0)]
     requests: Annotated[int, Field(ge=0)]
+    comparisons: Annotated[
+        dict[str, ComparisonsAdditionalProperty] | None,
+        Field(
+            description='How the agreement judge (EVL-5) decided the comparisons behind this number: "same output" (identical, no judge needed), "equivalent", "tie" (the two orders disagreed), "candidate better" / "current model better" ("one replay better" for the noise floor), "a call failed", "judge failed". Null or absent without the judge (exact text match).'
+        ),
+    ] = None
 
 
 class Thresholds(BaseModel):
@@ -271,6 +283,12 @@ class Judge(BaseModel):
             description="Whether the judge's calls counted against the spending cap: only when the catalog prices its model. Null or absent in reports made before it was recorded."
         ),
     ] = None
+    agreement_prompt_version: Annotated[
+        str | None,
+        Field(
+            description="The agreement judge's prompt (EVL-5), when the judge also decided agreement; null when agreement was exact text match."
+        ),
+    ] = None
 
 
 class Incumbent(BaseModel):
@@ -317,6 +335,12 @@ class Candidate(BaseModel):
     correctness: Annotated[
         Correctness | None,
         Field(description='Null or absent when correctness was not judged.'),
+    ] = None
+    comparisons: Annotated[
+        dict[str, ComparisonsAdditionalProperty] | None,
+        Field(
+            description='How the agreement judge (EVL-5) decided the comparisons behind this number: "same output" (identical, no judge needed), "equivalent", "tie" (the two orders disagreed), "candidate better" / "current model better" ("one replay better" for the noise floor), "a call failed", "judge failed". Null or absent without the judge (exact text match).'
+        ),
     ] = None
 
 

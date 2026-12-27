@@ -235,6 +235,21 @@
         "requests": {
           "type": "integer",
           "minimum": 0
+        },
+        "comparisons": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the agreement judge (EVL-5) decided the comparisons behind this number: \"same output\" (identical, no judge needed), \"equivalent\", \"tie\" (the two orders disagreed), \"candidate better\" / \"current model better\" (\"one replay better\" for the noise floor), \"a call failed\", \"judge failed\". Null or absent without the judge (exact text match)."
         }
       }
     },
@@ -515,6 +530,21 @@
             }
           ],
           "description": "Null or absent when correctness was not judged."
+        },
+        "comparisons": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the agreement judge (EVL-5) decided the comparisons behind this number: \"same output\" (identical, no judge needed), \"equivalent\", \"tie\" (the two orders disagreed), \"candidate better\" / \"current model better\" (\"one replay better\" for the noise floor), \"a call failed\", \"judge failed\". Null or absent without the judge (exact text match)."
         }
       }
     },
@@ -751,6 +781,13 @@
             "null"
           ],
           "description": "Whether the judge's calls counted against the spending cap: only when the catalog prices its model. Null or absent in reports made before it was recorded."
+        },
+        "agreement_prompt_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agreement judge's prompt (EVL-5), when the judge also decided agreement; null when agreement was exact text match."
         }
       }
     }

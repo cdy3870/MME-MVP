@@ -148,6 +148,12 @@ export interface NoiseFloor {
   value: number | null;
   runs: number;
   requests: number;
+  /**
+   * How the agreement judge (EVL-5) decided the comparisons behind this number: "same output" (identical, no judge needed), "equivalent", "tie" (the two orders disagreed), "candidate better" / "current model better" ("one replay better" for the noise floor), "a call failed", "judge failed". Null or absent without the judge (exact text match).
+   */
+  comparisons?: {
+    [k: string]: number;
+  } | null;
 }
 /**
  * The documented numbers behind the verdicts (EVL-8), shown so a verdict can be explained and re-run.
@@ -185,6 +191,12 @@ export interface Candidate {
    * Null or absent when correctness was not judged.
    */
   correctness?: Correctness | null;
+  /**
+   * How the agreement judge (EVL-5) decided the comparisons behind this number: "same output" (identical, no judge needed), "equivalent", "tie" (the two orders disagreed), "candidate better" / "current model better" ("one replay better" for the noise floor), "a call failed", "judge failed". Null or absent without the judge (exact text match).
+   */
+  comparisons?: {
+    [k: string]: number;
+  } | null;
 }
 /**
  * Requests where the candidate agreed with the incumbent, with a bootstrap 95% confidence interval (EVL-6).
@@ -283,4 +295,8 @@ export interface Judge {
    * Whether the judge's calls counted against the spending cap: only when the catalog prices its model. Null or absent in reports made before it was recorded.
    */
   metered?: boolean | null;
+  /**
+   * The agreement judge's prompt (EVL-5), when the judge also decided agreement; null when agreement was exact text match.
+   */
+  agreement_prompt_version?: string | null;
 }
