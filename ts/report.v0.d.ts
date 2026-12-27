@@ -265,6 +265,9 @@ export interface CallFailure {
  * The judge that labelled correctness (EVL-9), pinned so a score can be traced and re-run.
  */
 export interface Judge {
+  /**
+   * anthropic, or another provider (openrouter) for a judge outside the candidates' model family.
+   */
   provider: string;
   model: string;
   prompt_version: string;
@@ -276,4 +279,8 @@ export interface Judge {
    * Null: the model's own sampling.
    */
   temperature: number | null;
+  /**
+   * Whether the judge's calls counted against the spending cap: only when the catalog prices its model. Null or absent in reports made before it was recorded.
+   */
+  metered?: boolean | null;
 }

@@ -104,6 +104,7 @@ class RunConfig:
     replay_speed: float = 1.0  # 1 is the logged pace, and the only speed at which latency is comparable
     seed: int = 1  # the same seed picks the same sample, so candidates are compared on the same requests
     judge_model: str | None = None  # the correctness judge (EVL-9, correctness.JUDGE_MODEL); None: not judged
+    judge_provider: str = JUDGE_PROVIDER  # where the judge runs: anthropic, or openrouter for a non-Claude judge
     judge_rubric: str | None = None  # the component's own rubric for the judge, if it has one
 
 
@@ -537,6 +538,7 @@ def build_report(
     incumbent_offering: Offering | None,
     now: datetime,
     incumbent_labels: list[Label] | None = None,
+    judge_metered: bool = True,
 ) -> Report:
     """Assemble the `Report` (schema/report.v0.schema.json): per candidate the agreement overall
     and by category, latency, cost, conversion summary (`request_builders.unconverted_for_report`),
@@ -579,7 +581,7 @@ def build_report(
             "candidates": [_candidate_entry(e, prepared, baseline, thresholds, incumbent_rate) for e in evaluations],
             "dropped_candidates": dropped,
             "errors": errors,
-            "judge": judge_info(config.judge_model, config.judge_rubric) if config.judge_model else None,
+            "judge": judge_info(config.judge_model, config.judge_rubric, config.judge_provider, judge_metered) if config.judge_model else None,
         }
     )
 
@@ -651,11 +653,11 @@ async def run_evaluation(
     if meter.refused:
         raise RunError("the spending cap was reached before the current model's baseline finished")
 
-    judge = None
+    judge, judge_prices = None, None
     if config.judge_model:
-        judge_prices = incumbent_offering(catalog_path, Incumbent(JUDGE_PROVIDER, config.judge_model))
+        judge_prices = incumbent_offering(catalog_path, Incumbent(config.judge_provider, config.judge_model))
         send = metered(judge_complete, meter, judge_prices) if judge_prices is not None else judge_complete  # type: ignore[arg-type]
-        judge = CorrectnessJudge(send, model=config.judge_model, rubric=config.judge_rubric)
+        judge = CorrectnessJudge(send, model=config.judge_model, provider=config.judge_provider, rubric=config.judge_rubric)
 
     async def judged(provider: str, model: str, records_run: list[CallRecord], outputs: list[ReplayResult]) -> list[Label]:
         begin(len(outputs))
@@ -685,7 +687,8 @@ async def run_evaluation(
         evaluations.append(evaluation)
 
     announce("report")
-    return build_report(config, prepared, baseline, evaluations, dropped, catalog_path, incumbent_prices, now(), incumbent_labels)
+    metered_judge = judge is not None and judge_prices is not None
+    return build_report(config, prepared, baseline, evaluations, dropped, catalog_path, incumbent_prices, now(), incumbent_labels, metered_judge)
 
 
 def write_report(report: Report, path: Path) -> None:

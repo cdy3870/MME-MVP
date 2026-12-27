@@ -198,6 +198,7 @@ class BatchRuns:
         cost_cap_usd: float | None = None,
         judge_model: str | None = None,
         judge_rubric: str | None = None,
+        judge_provider: str = "anthropic",
     ) -> str:
         """Submit the run; return the Batch job id."""
         env = {
@@ -213,6 +214,7 @@ class BatchRuns:
             env["COST_CAP_USD"] = repr(float(cost_cap_usd))
         if judge_model:
             env["JUDGE_MODEL"] = judge_model
+            env["JUDGE_PROVIDER"] = judge_provider
             if judge_rubric:
                 env["JUDGE_RUBRIC"] = judge_rubric
         try:

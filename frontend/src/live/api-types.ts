@@ -42,6 +42,8 @@ export interface RunRequest {
   confirmed: boolean; // true only after the user has seen what will be sent and where
   judge: boolean; // EVL-9: Claude labels every output's correctness (needs ANTHROPIC_API_KEY on the server)
   judge_rubric: string | null; // the component's own rubric for the judge
+  judge_provider: string; // "anthropic", or "openrouter" for a judge outside the candidates' model family
+  judge_model: string | null; // required unless anthropic (its pinned judge)
 }
 
 export interface RunStatus {

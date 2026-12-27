@@ -11,11 +11,13 @@ For each replayed request, for the incumbent (its first replay) and every candid
 * it answers with JSON: a label, a one-line reason and, when the component's rubric asks for it,
   a label per finding (a code reviewer: valid, nitpick or wrong).
 
-The judge is Claude, called through the Anthropic API with the ANTHROPIC_API_KEY in the
-environment, through the same request builder as the replays (`request_builders.make_complete`).
-Its model and prompt version are pinned (`JUDGE_MODEL`, `PROMPT_VERSION`) and saved with every
-report. Temperature: the ticket asks for 0, but the Anthropic API rejects `temperature` for
-current models (see request_builders.py), so the judge runs at the model's own sampling.
+By default the judge is Claude (`JUDGE_PROVIDER`, `JUDGE_MODEL`), called through the Anthropic
+API with the ANTHROPIC_API_KEY in the environment, through the same request builder as the
+replays (`request_builders.make_complete`). It can be any provider with a builder instead, such
+as OpenRouter (OPENROUTER_API_KEY) for a judge outside the candidates' model family; another
+provider has no default model, so one must be named. The provider, model and prompt version are
+saved with every report. Temperature: 0, except on Anthropic, whose API rejects `temperature`
+for current models (see request_builders.py), so a Claude judge runs at the model's own sampling.
 
 Labels:
 * a call that failed at the provider is "wrong": it gave the user nothing (as agreement counts a
@@ -115,13 +117,23 @@ def render_output(output: ReplayResult) -> str:
     return "\n".join(parts) or "[empty output]"
 
 
-def judge_request(request: ModelRequest, output: ReplayResult, rubric: str | None = None) -> ModelRequest:
+def judge_temperature(provider: str) -> float | None:
+    """0 where the provider accepts it; None (the model's own) on Anthropic, which rejects it."""
+    return None if provider == "anthropic" else 0.0
+
+
+def default_judge_model(provider: str) -> str | None:
+    """The pinned judge for the provider, or None when the user must name one."""
+    return JUDGE_MODEL if provider == JUDGE_PROVIDER else None
+
+
+def judge_request(request: ModelRequest, output: ReplayResult, rubric: str | None = None, provider: str = JUDGE_PROVIDER) -> ModelRequest:
     """The judge's own request: the instructions, then the request and the output to label."""
     system = SYSTEM_PROMPT + (RUBRIC_PROMPT.format(rubric=rubric.strip()) if rubric and rubric.strip() else "")
     user = f"<request>\n{render_request(request)}\n</request>\n\n<output>\n{render_output(output)}\n</output>"
     return ModelRequest.model_validate({
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        "parameters": {"max_output_tokens": JUDGE_MAX_OUTPUT_TOKENS},
+        "parameters": {"max_output_tokens": JUDGE_MAX_OUTPUT_TOKENS, "temperature": judge_temperature(provider)},
     })  # fmt: skip
 
 
@@ -147,6 +159,7 @@ class CorrectnessJudge:
 
     complete: CompleteFn
     model: str = JUDGE_MODEL
+    provider: str = JUDGE_PROVIDER
     rubric: str | None = None
     concurrency: int = JUDGE_CONCURRENCY
     _gate: asyncio.Semaphore | None = field(default=None, repr=False)
@@ -156,7 +169,7 @@ class CorrectnessJudge:
             if output.error in NOT_MADE:
                 return Label(None, f"not judged: {output.error}")
             return Label("wrong", f"the call failed: {output.error}")
-        reply = await call_with_retry(self.complete, JUDGE_PROVIDER, self.model, judge_request(request, output, self.rubric))
+        reply = await call_with_retry(self.complete, self.provider, self.model, judge_request(request, output, self.rubric, self.provider))
         if reply.error is not None:
             return Label(None, f"the judge call failed: {reply.error}")
         return parse_reply(reply.text)
@@ -179,21 +192,24 @@ class CorrectnessJudge:
         return list(await asyncio.gather(*(one(r, o) for r, o in zip(records, outputs))))
 
 
-def judge_info(model: str, rubric: str | None) -> dict[str, Any]:
+def judge_info(model: str, rubric: str | None, provider: str = JUDGE_PROVIDER, metered: bool = True) -> dict[str, Any]:
     """What the report saves about the judge, so a score can be traced and re-run."""
     return {
-        "provider": JUDGE_PROVIDER, "model": model, "prompt_version": PROMPT_VERSION,
+        "provider": provider, "model": model, "prompt_version": PROMPT_VERSION,
         "rubric": rubric.strip() if rubric and rubric.strip() else None,
-        "temperature": None,  # the model's own: the Anthropic API rejects temperature for current models
+        "temperature": judge_temperature(provider), "metered": metered,
     }  # fmt: skip
 
 
-def label_rows(provider: str, model: str, labels: list[tuple[str, Label]], judge_model: str) -> list[dict[str, Any]]:
+def label_rows(
+    provider: str, model: str, labels: list[tuple[str, Label]], judge_model: str, judge_provider: str = JUDGE_PROVIDER
+) -> list[dict[str, Any]]:
     """One JSON-ready row per label: which output, its label, and the judge that gave it."""
     return [
         {
             "provider": provider, "model": model, "request_id": request_id, "label": label.label, "reason": label.reason,
-            "findings": list(label.findings), "judge_model": judge_model, "prompt_version": PROMPT_VERSION,
+            "findings": list(label.findings), "judge_provider": judge_provider, "judge_model": judge_model,
+            "prompt_version": PROMPT_VERSION,
         }
         for request_id, label in labels
     ]  # fmt: skip

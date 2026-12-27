@@ -11,9 +11,9 @@
 Environment:
     RUN_ID, RECORDS_URI (s3://bucket/key), COMPONENT, CAP_USD, ALLOW (comma-separated providers),
     RESULT_BUCKET, RESULT_PREFIX; optional TIER (default smoke), SPEED (default 1), COST_CAP_USD,
-    CATALOG (default catalog/catalog.yaml), WORK_DIR (default /work), JUDGE_MODEL and JUDGE_RUBRIC
-    (EVL-9: label each output's correctness with that Claude model; needs ANTHROPIC_API_KEY, and
-    uploads correctness.jsonl beside the report).
+    CATALOG (default catalog/catalog.yaml), WORK_DIR (default /work), JUDGE_MODEL, JUDGE_PROVIDER
+    (default anthropic) and JUDGE_RUBRIC (EVL-9: label each output's correctness with that model;
+    needs the provider's key, and uploads correctness.jsonl beside the report).
 
     Provider keys (OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY) come from one of:
       * KEYS_SECRET_ID: a Secrets Manager secret holding a JSON object of those variables, read
@@ -200,8 +200,9 @@ async def _evaluate(
     incumbent = build_profile(component_records, component).incumbent
     contacted = sorted(set(allow) | ({incumbent.provider} if incumbent else set()))
     judge_model = env.get("JUDGE_MODEL") or None
-    if judge_model and JUDGE_PROVIDER not in contacted:
-        contacted = sorted([*contacted, JUDGE_PROVIDER])
+    judge_provider = env.get("JUDGE_PROVIDER") or JUDGE_PROVIDER
+    if judge_model and judge_provider not in contacted:
+        contacted = sorted([*contacted, judge_provider])
     try:
         keys = read_keys(contacted, key_env)
     except MissingKeys as exc:
@@ -219,6 +220,7 @@ async def _evaluate(
             cost_cap_usd=float(env["COST_CAP_USD"]) if env.get("COST_CAP_USD") else None,
             replay_speed=float(env.get("SPEED", "1")),
             judge_model=judge_model,
+            judge_provider=judge_provider,
             judge_rubric=env.get("JUDGE_RUBRIC") or None,
         )
     except ValueError as exc:
@@ -242,8 +244,11 @@ async def _evaluate(
                 should_cancel=should_stop,
                 meter=meter,
                 on_progress=progress.on_progress,
-                judge_complete=factory(JUDGE_PROVIDER) if judge_model else None,
-                on_labels=(lambda p, m, made: labels.extend(label_rows(p, m, made, judge_model))) if judge_model and labels is not None else None,
+                judge_complete=factory(judge_provider) if judge_model else None,
+                on_labels=(
+                    (lambda p, m, made: labels.extend(label_rows(p, m, made, judge_model, judge_provider)))
+                    if judge_model and labels is not None else None
+                ),
             )
     finally:
         beat.cancel()

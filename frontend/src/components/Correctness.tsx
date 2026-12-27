@@ -26,5 +26,6 @@ export function correctnessCounts(c: Correctness): string {
 export function judgeLine(report: Report): string | null {
   const j = report.judge;
   if (!j) return null;
-  return `Judged by ${j.provider}/${j.model}, prompt ${j.prompt_version}${j.rubric ? ", with this component's rubric" : ""}.`;
+  const unmetered = j.metered === false ? " Its calls weren't counted against the spending cap (the catalog doesn't price it)." : "";
+  return `Judged by ${j.provider}/${j.model}, prompt ${j.prompt_version}${j.rubric ? ", with this component's rubric" : ""}.${unmetered}`;
 }

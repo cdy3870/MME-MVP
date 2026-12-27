@@ -12,7 +12,7 @@ from migration_eval.server.app import create_app
 
 # tests/ has no __init__.py files, so pytest puts this directory on sys.path (prepend mode).
 from test_run import factory
-from test_server_batch import CATALOG, REPORT_JSON, aws, client, data_dir, start, upload_id  # noqa: F401 - fixtures
+from test_server_batch import CATALOG, REPORT_JSON, aws, client, data_dir, request, start, upload_id  # noqa: F401 - fixtures
 
 
 def judged_factory():
@@ -80,3 +80,13 @@ def test_an_unjudged_batch_run_sends_no_judge_settings(client, aws, upload_id): 
     start(client, upload_id)
     env = {e["name"] for e in aws.batch.submitted[0]["containerOverrides"]["environment"]}
     assert "JUDGE_MODEL" not in env and "JUDGE_RUBRIC" not in env
+
+
+def test_a_judge_on_openrouter_needs_a_model_and_goes_to_the_worker(client, aws, upload_id):  # noqa: F811
+    refused = client.post("/api/runs", json={**request(upload_id), "judge": True, "judge_provider": "openrouter"})
+    assert refused.status_code == 400 and "Name the judge's model" in refused.json()["detail"]
+    unknown = client.post("/api/runs", json={**request(upload_id), "judge": True, "judge_provider": "nowhere", "judge_model": "m"})
+    assert unknown.status_code == 400 and "No support for judge provider" in unknown.json()["detail"]
+    start(client, upload_id, judge=True, judge_provider="openrouter", judge_model="qwen/qwen3-235b-a22b")
+    env = {e["name"]: e["value"] for e in aws.batch.submitted[-1]["containerOverrides"]["environment"]}
+    assert (env["JUDGE_PROVIDER"], env["JUDGE_MODEL"]) == ("openrouter", "qwen/qwen3-235b-a22b")

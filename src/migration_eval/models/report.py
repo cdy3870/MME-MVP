@@ -250,7 +250,13 @@ class Judge(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    provider: Annotated[str, Field(pattern='^[a-z0-9][a-z0-9_-]*$')]
+    provider: Annotated[
+        str,
+        Field(
+            description="anthropic, or another provider (openrouter) for a judge outside the candidates' model family.",
+            pattern='^[a-z0-9][a-z0-9_-]*$',
+        ),
+    ]
     model: Annotated[str, Field(min_length=1)]
     prompt_version: Annotated[str, Field(min_length=1)]
     rubric: Annotated[
@@ -259,6 +265,12 @@ class Judge(BaseModel):
     temperature: Annotated[
         float | None, Field(description="Null: the model's own sampling.", ge=0.0)
     ]
+    metered: Annotated[
+        bool | None,
+        Field(
+            description="Whether the judge's calls counted against the spending cap: only when the catalog prices its model. Null or absent in reports made before it was recorded."
+        ),
+    ] = None
 
 
 class Incumbent(BaseModel):

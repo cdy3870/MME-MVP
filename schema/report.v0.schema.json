@@ -719,7 +719,8 @@
       "properties": {
         "provider": {
           "type": "string",
-          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          "pattern": "^[a-z0-9][a-z0-9_-]*$",
+          "description": "anthropic, or another provider (openrouter) for a judge outside the candidates' model family."
         },
         "model": {
           "type": "string",
@@ -743,6 +744,13 @@
           ],
           "minimum": 0,
           "description": "Null: the model's own sampling."
+        },
+        "metered": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the judge's calls counted against the spending cap: only when the catalog prices its model. Null or absent in reports made before it was recorded."
         }
       }
     }

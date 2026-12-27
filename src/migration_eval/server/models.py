@@ -71,6 +71,8 @@ class RunRequest(ApiModel):
     # asked for, so a client that doesn't know about the judge sends nothing extra to Anthropic.
     judge: bool = False
     judge_rubric: str | None = Field(default=None, max_length=MAX_RUBRIC_CHARS)  # the component's own rubric
+    judge_provider: str = "anthropic"  # or "openrouter", for a judge outside the candidates' model family
+    judge_model: str | None = Field(default=None, min_length=1, max_length=200)  # required unless anthropic (its pinned judge)
 
 
 class RunStatus(ApiModel):

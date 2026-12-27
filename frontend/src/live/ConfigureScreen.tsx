@@ -12,9 +12,11 @@ export interface ConfigureScreenProps {
 
 // How many different prompts each tier replays at most. These mirror run.TIER_SAMPLE_SIZE.
 const TIER_PROMPTS: Record<Tier, number> = { smoke: 50, full: 200 };
-// The correctness judge (EVL-9). These mirror correctness.JUDGE_PROVIDER and JUDGE_MODEL.
+// The correctness judge (EVL-9). These mirror correctness.JUDGE_PROVIDER and JUDGE_MODEL; a judge
+// on OpenRouter has no default model, so the user names one (an OpenRouter id).
 const JUDGE_PROVIDER = "anthropic";
 const JUDGE_MODEL = "claude-opus-5-5";
+const JUDGE_PROVIDERS = ["anthropic", "openrouter"];
 const MAX_RUBRIC_CHARS = 4000; // server.models.MAX_RUBRIC_CHARS
 
 /** Where a missing key goes: the server's environment, or the partner's secret for runs on AWS Batch. */
@@ -46,6 +48,8 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
   const [allow, setAllow] = useState<string[]>([]);
   const [judge, setJudge] = useState(true);
   const [rubric, setRubric] = useState("");
+  const [judgeProvider, setJudgeProvider] = useState(JUDGE_PROVIDER);
+  const [judgeModel, setJudgeModel] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,8 +67,9 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
   const capValue = Number(cap);
   const speedValue = Number(speed);
   const prompts = Math.min(info.replay_grade, TIER_PROMPTS[tier]);
-  const judgeKey = keyFor(JUDGE_PROVIDER);
+  const judgeKey = keyFor(judgeProvider);
   const judging = judge && judgeKey?.key_configured === true;
+  const chosenJudge = judgeModel.trim() || (judgeProvider === JUDGE_PROVIDER ? JUDGE_MODEL : "");
 
   const problem =
     providers === null ? "Loading the providers…"
@@ -74,6 +79,7 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
     : !(speedValue > 0) ? "The replay speed must be more than 0."
     : incumbentKey && !incumbentKey.key_configured ? `The current model's provider needs a key too: ${whereToSetKey(incumbentKey)}.`
     : rubric.length > MAX_RUBRIC_CHARS ? `The rubric can be at most ${MAX_RUBRIC_CHARS.toLocaleString()} characters.`
+    : judging && !chosenJudge ? `Name the judge's model on ${judgeProvider}.`
     : null;
 
   function toggle(name: string, on: boolean) {
@@ -89,6 +95,7 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
           upload_id: upload.id, component, tier, spending_cap_usd: capValue, allow,
           cost_cap_usd: costCap === "" ? null : Number(costCap), replay_speed: speedValue, confirmed: true,
           judge: judging, judge_rubric: judging && rubric.trim() ? rubric.trim() : null,
+          judge_provider: judgeProvider, judge_model: judging ? chosenJudge : null,
         }),
       );
     } catch (e) {
@@ -158,7 +165,7 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
             <label className="check">
               <input type="checkbox" disabled={!judgeKey?.key_configured} checked={judging} onChange={(e) => setJudge(e.target.checked)} />
               <span>
-                Judge every output&rsquo;s correctness with Claude ({JUDGE_MODEL})
+                Judge every output&rsquo;s correctness ({judgeProvider}/{chosenJudge || "model to name below"})
                 {judgeKey && !judgeKey.key_configured && <span className="hint"> — no key: {whereToSetKey(judgeKey)}</span>}
               </span>
             </label>
@@ -166,6 +173,29 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
               Agreement only says whether a candidate answers like the current model. The judge reads each request and one model&rsquo;s
               output, and labels it correct, partly correct or wrong, for the current model too. Its calls count against the spending cap.
             </p>
+            <label>
+              Judge runs on
+              <select value={judgeProvider} onChange={(e) => setJudgeProvider(e.target.value)}>
+                {JUDGE_PROVIDERS.map((name) => (
+                  <option key={name} value={name}>
+                    {name === "anthropic" ? "Anthropic (Claude)" : "OpenRouter (a model outside the candidates' family)"}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Judge model{judgeProvider === JUDGE_PROVIDER ? " (optional)" : ""}
+              <input
+                type="text" value={judgeModel} onChange={(e) => setJudgeModel(e.target.value)}
+                placeholder={judgeProvider === JUDGE_PROVIDER ? JUDGE_MODEL : "an OpenRouter id, e.g. qwen/qwen3-235b-a22b"}
+              />
+              {judgeProvider !== JUDGE_PROVIDER && (
+                <span className="hint">
+                  OpenRouter only routes to hosts that don&rsquo;t store or train on prompts, so some models (often the free ones) may not be
+                  available. Its calls count against the cap only when the catalog prices the model.
+                </span>
+              )}
+            </label>
             {judging && (
               <label>
                 This component&rsquo;s rubric (optional)
@@ -200,7 +230,7 @@ export function ConfigureScreen({ upload, component, onStarted, onBack }: Config
             </p>
             {judging && (
               <p>
-                To judge correctness, each prompt and every model&rsquo;s output will also go to <strong>{JUDGE_PROVIDER}</strong> ({JUDGE_MODEL}).
+                To judge correctness, each prompt and every model&rsquo;s output will also go to <strong>{judgeProvider}</strong> ({chosenJudge}).
               </p>
             )}
             <p>

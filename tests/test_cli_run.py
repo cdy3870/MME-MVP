@@ -63,3 +63,31 @@ def test_no_judge_runs_as_before(tmp_path, catalog_path, monkeypatch):  # noqa: 
     assert result.exit_code == 0, result.output
     assert not (tmp_path / "report.correctness.jsonl").exists()
     assert json.loads((tmp_path / "report.json").read_text())["judge"] is None
+
+
+def test_an_openrouter_judge_needs_a_model_and_its_own_key(tmp_path, catalog_path, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "make_complete", fake_or_make_complete)
+    no_model = invoke(tmp_path, catalog_path, "--yes", "--judge-provider", "openrouter")
+    assert no_model.exit_code != 0 and "--judge-model" in no_model.output
+    no_key = invoke(tmp_path, catalog_path, "--yes", "--judge-provider", "openrouter", "--judge-model", "qwen/qwen3-235b-a22b")
+    assert no_key.exit_code != 0 and "OPENROUTER_API_KEY" in no_key.output
+
+    result = invoke(
+        tmp_path, catalog_path, "--yes", "--judge-provider", "openrouter", "--judge-model", "qwen/qwen3-235b-a22b",
+        env={"OPENROUTER_API_KEY": "sk-or-test"},
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "isn't priced in the catalog, so its calls were not counted against the cap" in result.output
+    rows = [json.loads(line) for line in (tmp_path / "report.correctness.jsonl").read_text().splitlines()]
+    assert {(r["judge_provider"], r["judge_model"]) for r in rows} == {("openrouter", "qwen/qwen3-235b-a22b")}
+
+
+def fake_or_make_complete(client, keys, source_provider):
+    async def complete(provider, model, request):
+        if provider == "openrouter":
+            assert keys["openrouter"] == "sk-or-test"
+            return ReplayResult('{"label": "correct", "reason": "fine"}', None, 500, 20, 1.0, None)
+        return ReplayResult(f"answer to {request.messages[-1].content}", None, 100, 20, 40.0, None)
+
+    return complete

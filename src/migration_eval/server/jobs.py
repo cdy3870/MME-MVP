@@ -50,7 +50,7 @@ from pathlib import Path
 
 import httpx
 
-from migration_eval.correctness import JUDGE_MODEL, JUDGE_PROVIDER, label_rows
+from migration_eval.correctness import default_judge_model, label_rows
 from migration_eval.keys import KEY_VARIABLES, MissingKeys, key_status, read_keys
 from migration_eval.models import Report
 from migration_eval.request_builders import make_complete
@@ -172,8 +172,15 @@ class RunManager:
         # The baseline replays the current model, so its provider is contacted too, allowed or not.
         providers = list(dict.fromkeys(request.allow))
         contacted = sorted(set(providers) | ({component.incumbent_provider} if component.incumbent_provider else set()))
-        if request.judge and JUDGE_PROVIDER not in contacted:  # the correctness judge is Claude (EVL-9)
-            contacted = sorted([*contacted, JUDGE_PROVIDER])
+        if request.judge:  # the correctness judge (EVL-9) is contacted like any provider
+            if request.judge_provider not in KEY_VARIABLES:
+                raise RequestRejected(f"No support for judge provider {request.judge_provider!r}. Supported: {', '.join(KEY_VARIABLES)}.")
+            judge_model = request.judge_model or default_judge_model(request.judge_provider)
+            if judge_model is None:
+                raise RequestRejected(f"Name the judge's model on {request.judge_provider}.")
+            request = request.model_copy(update={"judge_model": judge_model})
+            if request.judge_provider not in contacted:
+                contacted = sorted([*contacted, request.judge_provider])
         if self._batch is not None:
             return await self._start_batch(request, providers, contacted)
         try:
@@ -232,7 +239,8 @@ class RunManager:
                 lambda: self._batch.submit(  # type: ignore[union-attr]
                     run_id, records_uri=records_uri, component=request.component, allow=providers, tier=request.tier,
                     spending_cap_usd=request.spending_cap_usd, replay_speed=request.replay_speed, cost_cap_usd=request.cost_cap_usd,
-                    judge_model=JUDGE_MODEL if request.judge else None, judge_rubric=request.judge_rubric,
+                    judge_model=request.judge_model if request.judge else None, judge_rubric=request.judge_rubric,
+                    judge_provider=request.judge_provider,
                 )  # fmt: skip
             )
         except BatchUnavailable as exc:
@@ -363,7 +371,8 @@ class RunManager:
                 allow_list=frozenset(request.allow),
                 cost_cap_usd=request.cost_cap_usd,
                 replay_speed=request.replay_speed,
-                judge_model=JUDGE_MODEL if request.judge else None,
+                judge_model=request.judge_model if request.judge else None,
+                judge_provider=request.judge_provider,
                 judge_rubric=request.judge_rubric,
             )
             labels: list[dict] = []
@@ -378,8 +387,8 @@ class RunManager:
                     should_cancel=lambda: live.cancel_requested,
                     meter=live.meter,
                     on_progress=on_progress,
-                    judge_complete=factory(JUDGE_PROVIDER) if request.judge else None,
-                    on_labels=lambda p, m, made: labels.extend(label_rows(p, m, made, JUDGE_MODEL)),
+                    judge_complete=factory(request.judge_provider) if request.judge else None,
+                    on_labels=lambda p, m, made: labels.extend(label_rows(p, m, made, request.judge_model or "", request.judge_provider)),
                 )
             if request.judge:
                 self._store.save_correctness_labels(run_id, "".join(json.dumps(row) + "\n" for row in labels).encode("utf-8"))

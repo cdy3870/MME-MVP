@@ -17,6 +17,9 @@ describe("correctness in the report (EVL-9)", () => {
     expect(judgeLine(withJudge)).toBe("Judged by anthropic/claude-opus-5-5, prompt correctness-v1, with this component's rubric.");
     expect(correctnessCounts(withJudge.incumbent.correctness!)).toBe("170 correct, 20 partly, 10 wrong");
     expect(judgeLine(withoutJudge)).toBeNull();
+    const openrouter = { ...withJudge, judge: { ...withJudge.judge!, provider: "openrouter", model: "qwen/qwen3-235b-a22b", metered: false } };
+    expect(judgeLine(openrouter)).toContain("Judged by openrouter/qwen/qwen3-235b-a22b");
+    expect(judgeLine(openrouter)).toContain("weren't counted against the spending cap");
   });
 
   it("shows a Correct column beside agreement, and the current model's rate, only when judged", () => {

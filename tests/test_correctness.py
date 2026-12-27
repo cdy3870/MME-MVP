@@ -49,6 +49,16 @@ def test_the_judge_sees_the_request_and_one_output_and_the_rubric():
     assert '"findings"' not in judge_request(REQUEST, out("x")).messages[0].content  # no rubric, no findings
 
 
+def test_a_judge_on_another_provider_runs_at_temperature_zero():
+    from migration_eval.correctness import default_judge_model, judge_info
+
+    assert judge_request(REQUEST, out("x"), provider="openrouter").parameters.temperature == 0.0
+    assert judge_request(REQUEST, out("x")).parameters.temperature is None  # Anthropic rejects temperature
+    assert default_judge_model("anthropic") == JUDGE_MODEL and default_judge_model("openrouter") is None
+    info = judge_info("qwen/qwen3-235b-a22b", None, "openrouter", metered=False)
+    assert (info["provider"], info["temperature"], info["metered"]) == ("openrouter", 0.0, False)
+
+
 def test_replies_are_read_and_unreadable_ones_have_no_label():
     assert parse_reply('{"label": "correct", "reason": "Right."}') == Label("correct", "Right.")
     fenced = parse_reply('```json\n{"label": "partly_correct", "reason": "One miss.", "findings": [{"finding": "null check", "label": "valid"}]}\n```')
@@ -137,3 +147,16 @@ def test_the_judges_calls_count_against_the_cap(catalog_path):  # noqa: F811
 def test_a_judge_without_a_way_to_call_it_is_a_run_error(catalog_path):  # noqa: F811
     with pytest.raises(RunError, match="correctness judge"):
         asyncio.run(run_evaluation(records(60), catalog_path, config(judge_model=JUDGE_MODEL), factory(), now=lambda: NOW))
+
+
+def test_an_openrouter_judge_is_called_there_and_reported_as_not_metered(catalog_path):  # noqa: F811
+    seen = []
+
+    async def judge(provider, model, request):
+        seen.append((provider, model, request.parameters.temperature))
+        return ReplayResult('{"label": "correct", "reason": "ok"}', None, 100, 10, 1.0, None)
+
+    cfg = config(cost_cap_usd=5.0, judge_model="qwen/qwen3-235b-a22b", judge_provider="openrouter")
+    report = asyncio.run(run_evaluation(records(60), catalog_path, cfg, factory(), now=lambda: NOW, judge_complete=judge))
+    assert set(seen) == {("openrouter", "qwen/qwen3-235b-a22b", 0.0)}
+    assert (report.judge.provider, report.judge.temperature, report.judge.metered) == ("openrouter", 0.0, False)
