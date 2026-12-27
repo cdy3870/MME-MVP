@@ -37,6 +37,7 @@ Open decisions (see the notes on RUN-4 and RUN-5):
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -49,6 +50,7 @@ from pathlib import Path
 
 import httpx
 
+from migration_eval.correctness import default_judge_model, label_rows
 from migration_eval.keys import KEY_VARIABLES, MissingKeys, key_status, read_keys
 from migration_eval.models import Report
 from migration_eval.request_builders import make_complete
@@ -170,6 +172,15 @@ class RunManager:
         # The baseline replays the current model, so its provider is contacted too, allowed or not.
         providers = list(dict.fromkeys(request.allow))
         contacted = sorted(set(providers) | ({component.incumbent_provider} if component.incumbent_provider else set()))
+        if request.judge:  # the correctness judge (EVL-9) is contacted like any provider
+            if request.judge_provider not in KEY_VARIABLES:
+                raise RequestRejected(f"No support for judge provider {request.judge_provider!r}. Supported: {', '.join(KEY_VARIABLES)}.")
+            judge_model = request.judge_model or default_judge_model(request.judge_provider)
+            if judge_model is None:
+                raise RequestRejected(f"Name the judge's model on {request.judge_provider}.")
+            request = request.model_copy(update={"judge_model": judge_model})
+            if request.judge_provider not in contacted:
+                contacted = sorted([*contacted, request.judge_provider])
         if self._batch is not None:
             return await self._start_batch(request, providers, contacted)
         try:
@@ -228,6 +239,8 @@ class RunManager:
                 lambda: self._batch.submit(  # type: ignore[union-attr]
                     run_id, records_uri=records_uri, component=request.component, allow=providers, tier=request.tier,
                     spending_cap_usd=request.spending_cap_usd, replay_speed=request.replay_speed, cost_cap_usd=request.cost_cap_usd,
+                    judge_model=request.judge_model if request.judge else None, judge_rubric=request.judge_rubric,
+                    judge_provider=request.judge_provider,
                 )  # fmt: skip
             )
         except BatchUnavailable as exc:
@@ -299,6 +312,9 @@ class RunManager:
                 log.exception("run %s: unreadable report.json", current.id)
                 return base | {"state": "failed", "error": "The worker's report could not be read. See the server log."}
         if report is not None:
+            labels = self._batch.fetch_correctness_labels(current.id)
+            if labels is not None:
+                self._store.save_correctness_labels(current.id, labels)
             self._store.save_report(current.id, report)
         stopped = cancelling or worker.get("status") == "stopped"
         if report is not None:
@@ -355,18 +371,27 @@ class RunManager:
                 allow_list=frozenset(request.allow),
                 cost_cap_usd=request.cost_cap_usd,
                 replay_speed=request.replay_speed,
+                judge_model=request.judge_model if request.judge else None,
+                judge_provider=request.judge_provider,
+                judge_rubric=request.judge_rubric,
             )
+            labels: list[dict] = []
             async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+                factory = self._factory_builder(client, keys)
                 report = await run_evaluation(
                     records,
                     self._catalog,
                     config,
-                    self._factory_builder(client, keys),
+                    factory,
                     on_stage=on_stage,
                     should_cancel=lambda: live.cancel_requested,
                     meter=live.meter,
                     on_progress=on_progress,
+                    judge_complete=factory(request.judge_provider) if request.judge else None,
+                    on_labels=lambda p, m, made: labels.extend(label_rows(p, m, made, request.judge_model or "", request.judge_provider)),
                 )
+            if request.judge:
+                self._store.save_correctness_labels(run_id, "".join(json.dumps(row) + "\n" for row in labels).encode("utf-8"))
             self._store.save_report(run_id, report)
             last = self._store.get_run(run_id).stage
             done = [*live.stages_done, last] if last and last not in live.stages_done else list(live.stages_done)
@@ -445,6 +470,13 @@ class RunManager:
             return self._store.get_report(run_id)
         except NotFound:
             raise RequestRejected("That run has no report (yet).", 404) from None
+
+    def correctness_labels(self, run_id: str) -> bytes:
+        """The judge's labels (JSON lines). Raise `RequestRejected` (404) when the run has none."""
+        try:
+            return self._store.get_correctness_labels(run_id)
+        except NotFound:
+            raise RequestRejected("That run has no correctness labels: it was not judged, or has not finished.", 404) from None
 
     def delete_run(self, run_id: str) -> None:
         """Remove a finished run and its report. A run still going must be stopped first (409)."""

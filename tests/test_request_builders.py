@@ -500,3 +500,26 @@ def test_the_report_counts_converted_requests_and_each_lost_field():
 def test_an_exact_candidate_has_nothing_to_flag():
     assert unconverted_for_report([ReplayResult("t", None, 1, 1, 1.0, None)])["converted_requests"] == 0
     assert unconverted_for_report([])["unconverted"] == []
+
+
+# --- OpenRouter ----------------------------------------------------------------------------
+
+
+def test_openrouter_gets_openais_body_its_routing_rule_and_a_bearer_key():
+    built = build_request("openai", "openrouter", "qwen/qwen3-32b", v0("openai"))
+    plain = build_request("openai", "openai", "qwen/qwen3-32b", v0("openai"))
+    assert built.provider == "openrouter" and built.converted is False  # the same format as OpenAI's
+    assert {k: v for k, v in built.body.items() if k != "provider"} == plain.body
+    assert built.body["provider"] == {"data_collection": "deny"}  # never routed to a host that keeps the prompts
+    assert endpoint("openrouter", "m") == "https://openrouter.ai/api/v1/chat/completions"
+    assert auth_headers("openrouter", "sk-or-x") == {"Authorization": "Bearer sk-or-x"}
+    assert build_request("anthropic", "openrouter", "m", v0("anthropic")).converted is True
+
+
+def test_an_openrouter_reply_is_read_as_openais():
+    keys = {**KEYS, "openrouter": "sk-or-test"}
+    result, seen = call(lambda req: httpx.Response(200, json=REPLIES["openai"]), provider="openrouter", source="openai", request=v0("openai"), keys=keys)
+    assert (result.error, result.text, result.input_tokens, result.output_tokens) == (None, "hi", 10, 5)
+    assert str(seen[0].url) == "https://openrouter.ai/api/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer sk-or-test"
+    assert json.loads(seen[0].content)["provider"] == {"data_collection": "deny"}

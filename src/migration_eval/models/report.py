@@ -36,16 +36,6 @@ class LatencySummary(BaseModel):
     ]
 
 
-class Incumbent(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    provider: Annotated[str, Field(pattern='^[a-z0-9][a-z0-9_-]*$')]
-    model: Annotated[str, Field(min_length=1)]
-    latency: LatencySummary
-    cost_per_request_usd: Annotated[float | None, Field(ge=0.0)]
-
-
 class Sample(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -89,6 +79,13 @@ class Thresholds(BaseModel):
     safe_margin: Annotated[float, Field(ge=0.0)]
     caveat_margin: Annotated[float, Field(ge=0.0)]
     min_category_requests: Annotated[int, Field(ge=0)]
+    correctness_margin: Annotated[
+        float | None,
+        Field(
+            description='A candidate whose correctness interval is entirely more than this below the incumbent\'s rate is "do not swap"; one whose lower bound is, gets a caveat. Null or absent in reports made before EVL-9.',
+            ge=0.0,
+        ),
+    ] = None
 
 
 class Agreement(BaseModel):
@@ -165,35 +162,6 @@ class Verdict(
     ]
 
 
-class Candidate(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    provider: Annotated[str, Field(pattern='^[a-z0-9][a-z0-9_-]*$')]
-    model: Annotated[str, Field(min_length=1)]
-    verdict: Verdict
-    explanation: Annotated[
-        str,
-        Field(
-            description='One or two sentences naming the numbers behind the verdict.',
-            min_length=1,
-        ),
-    ]
-    stopped_early: Annotated[
-        bool,
-        Field(
-            description='Stopped before the full sample because it was clearly below the noise floor (EVL-2).'
-        ),
-    ]
-    requests_run: Annotated[int, Field(ge=0)]
-    agreement: Agreement
-    by_category: list[CategoryAgreement]
-    latency: LatencySummary
-    cost: Cost
-    conversion: Conversion
-    check_failures: list[CheckFailure]
-
-
 class Reason(RootModel[str]):
     root: Annotated[str, Field(min_length=1)]
 
@@ -226,6 +194,130 @@ class CallFailure(BaseModel):
     count: Annotated[
         int, Field(description='How many calls failed with this message.', ge=1)
     ]
+
+
+class CategoryCorrectness(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    category: Annotated[str, Field(min_length=1)]
+    correct: Annotated[int, Field(ge=0)]
+    n: Annotated[int, Field(ge=0)]
+    rate: Annotated[
+        float | None, Field(description='Null when n is 0.', ge=0.0, le=1.0)
+    ]
+    ci_low: Annotated[
+        float | None, Field(description='Bootstrap 95% interval.', ge=0.0, le=1.0)
+    ]
+    ci_high: Annotated[
+        float | None, Field(description='Bootstrap 95% interval.', ge=0.0, le=1.0)
+    ]
+
+
+class Correctness(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    correct: Annotated[int, Field(ge=0)]
+    partly_correct: Annotated[int, Field(ge=0)]
+    wrong: Annotated[int, Field(ge=0)]
+    unjudged: Annotated[
+        int,
+        Field(
+            description='Outputs with no label: calls the run did not make, or a judge call that failed.',
+            ge=0,
+        ),
+    ]
+    n: Annotated[int, Field(description='Outputs with a label.', ge=0)]
+    rate: Annotated[
+        float | None,
+        Field(
+            description='Share of labelled outputs that are correct (partly correct counts as not). Null when n is 0.',
+            ge=0.0,
+            le=1.0,
+        ),
+    ]
+    ci_low: Annotated[
+        float | None, Field(description='Bootstrap 95% interval.', ge=0.0, le=1.0)
+    ]
+    ci_high: Annotated[
+        float | None, Field(description='Bootstrap 95% interval.', ge=0.0, le=1.0)
+    ]
+    by_category: list[CategoryCorrectness]
+
+
+class Judge(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    provider: Annotated[
+        str,
+        Field(
+            description="anthropic, or another provider (openrouter) for a judge outside the candidates' model family.",
+            pattern='^[a-z0-9][a-z0-9_-]*$',
+        ),
+    ]
+    model: Annotated[str, Field(min_length=1)]
+    prompt_version: Annotated[str, Field(min_length=1)]
+    rubric: Annotated[
+        str | None, Field(description="The component's own rubric, when it had one.")
+    ]
+    temperature: Annotated[
+        float | None, Field(description="Null: the model's own sampling.", ge=0.0)
+    ]
+    metered: Annotated[
+        bool | None,
+        Field(
+            description="Whether the judge's calls counted against the spending cap: only when the catalog prices its model. Null or absent in reports made before it was recorded."
+        ),
+    ] = None
+
+
+class Incumbent(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    provider: Annotated[str, Field(pattern='^[a-z0-9][a-z0-9_-]*$')]
+    model: Annotated[str, Field(min_length=1)]
+    latency: LatencySummary
+    cost_per_request_usd: Annotated[float | None, Field(ge=0.0)]
+    correctness: Annotated[
+        Correctness | None,
+        Field(description='Null or absent when correctness was not judged.'),
+    ] = None
+
+
+class Candidate(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    provider: Annotated[str, Field(pattern='^[a-z0-9][a-z0-9_-]*$')]
+    model: Annotated[str, Field(min_length=1)]
+    verdict: Verdict
+    explanation: Annotated[
+        str,
+        Field(
+            description='One or two sentences naming the numbers behind the verdict.',
+            min_length=1,
+        ),
+    ]
+    stopped_early: Annotated[
+        bool,
+        Field(
+            description='Stopped before the full sample because it was clearly below the noise floor (EVL-2).'
+        ),
+    ]
+    requests_run: Annotated[int, Field(ge=0)]
+    agreement: Agreement
+    by_category: list[CategoryAgreement]
+    latency: LatencySummary
+    cost: Cost
+    conversion: Conversion
+    check_failures: list[CheckFailure]
+    correctness: Annotated[
+        Correctness | None,
+        Field(description='Null or absent when correctness was not judged.'),
+    ] = None
 
 
 class Report(BaseModel):
@@ -264,3 +356,7 @@ class Report(BaseModel):
             description="The most common reasons calls failed, for the baseline and for each candidate, so a run where everything failed says why. Each message is the provider's error text cut to 200 characters; it never includes request headers or keys. An empty list when no call failed."
         ),
     ]
+    judge: Annotated[
+        Judge | None,
+        Field(description='Null or absent when correctness was not judged.'),
+    ] = None

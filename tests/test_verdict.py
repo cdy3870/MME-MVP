@@ -143,3 +143,26 @@ def test_the_straddling_case_explains_the_lower_bound():
 def test_assign_and_explain_agree_on_every_case(overall):
     v = verdict(overall)
     assert isinstance(explain_verdict(v, run(), overall, FLOOR), str)
+
+
+# --- correctness (EVL-9) ------------------------------------------------------------------
+
+
+def test_a_candidate_clearly_less_often_correct_cannot_pass():
+    from migration_eval.verdict import CorrectnessComparison
+
+    less_correct = CorrectnessComparison(candidate=agree(0.60, 0.50, 0.70), incumbent_rate=0.90)
+    assert verdict(GOOD) is Verdict.SAFE_TO_SWAP  # agreement alone says safe
+    assert verdict(GOOD, correctness=less_correct) is Verdict.DO_NOT_SWAP
+    text = explain_verdict(Verdict.DO_NOT_SWAP, run(), GOOD, FLOOR, correctness=less_correct)
+    assert "60.0% of its outputs were correct" in text and "current model's 90.0%" in text
+
+
+def test_a_candidate_that_may_be_less_often_correct_gets_a_caveat_and_one_as_correct_none():
+    from migration_eval.verdict import CorrectnessComparison
+
+    maybe = CorrectnessComparison(candidate=agree(0.86, 0.78, 0.93), incumbent_rate=0.90)
+    assert verdict(GOOD, correctness=maybe) is Verdict.SWAP_WITH_CAVEATS
+    assert "may be less often correct" in explain_verdict(Verdict.SWAP_WITH_CAVEATS, run(), GOOD, FLOOR, correctness=maybe)
+    as_correct = CorrectnessComparison(candidate=agree(0.92, 0.87, 0.96), incumbent_rate=0.90)
+    assert verdict(GOOD, correctness=as_correct) is Verdict.SAFE_TO_SWAP

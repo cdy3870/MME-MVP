@@ -51,6 +51,9 @@ class UploadInfo(ApiModel):
     components: list[ComponentInfo]
 
 
+MAX_RUBRIC_CHARS = 4000  # it travels to a Batch worker as an environment variable
+
+
 class RunRequest(ApiModel):
     upload_id: str
     component: str
@@ -64,6 +67,12 @@ class RunRequest(ApiModel):
     # The UI sets this only after the user has seen what will be sent and to which providers.
     # A request without it is refused, exactly as the CLI refuses to start without confirmation.
     confirmed: bool
+    # EVL-9: label every output's correctness with Claude (needs ANTHROPIC_API_KEY). Off unless
+    # asked for, so a client that doesn't know about the judge sends nothing extra to Anthropic.
+    judge: bool = False
+    judge_rubric: str | None = Field(default=None, max_length=MAX_RUBRIC_CHARS)  # the component's own rubric
+    judge_provider: str = "anthropic"  # or "openrouter", for a judge outside the candidates' model family
+    judge_model: str | None = Field(default=None, min_length=1, max_length=200)  # required unless anthropic (its pinned judge)
 
 
 class RunStatus(ApiModel):

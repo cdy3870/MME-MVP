@@ -11,7 +11,9 @@
 Environment:
     RUN_ID, RECORDS_URI (s3://bucket/key), COMPONENT, CAP_USD, ALLOW (comma-separated providers),
     RESULT_BUCKET, RESULT_PREFIX; optional TIER (default smoke), SPEED (default 1), COST_CAP_USD,
-    CATALOG (default catalog/catalog.yaml), WORK_DIR (default /work).
+    CATALOG (default catalog/catalog.yaml), WORK_DIR (default /work), JUDGE_MODEL, JUDGE_PROVIDER
+    (default anthropic) and JUDGE_RUBRIC (EVL-9: label each output's correctness with that model;
+    needs the provider's key, and uploads correctness.jsonl beside the report).
 
     Provider keys (OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY) come from one of:
       * KEYS_SECRET_ID: a Secrets Manager secret holding a JSON object of those variables, read
@@ -54,6 +56,7 @@ import httpx
 
 from migration_eval.capture.file_checks import FileRejected
 from migration_eval.export import load_records
+from migration_eval.correctness import JUDGE_PROVIDER, label_rows, write_labels
 from migration_eval.keys import KEY_VARIABLES, MissingKeys, read_keys
 from migration_eval.profile import build_profile, records_for_component
 from migration_eval.request_builders import make_complete
@@ -180,8 +183,10 @@ async def _evaluate(
     progress: Progress,
     factory_builder: FactoryBuilder,
     should_stop: Callable[[], bool],
+    labels: list[dict] | None = None,
 ):
-    """Load the records, check the keys and run the evaluation. Raises SetupError or RunError."""
+    """Load the records, check the keys and run the evaluation. Raises SetupError or RunError.
+    With JUDGE_MODEL, each output's correctness label is added to `labels`."""
     try:
         records = load_records(records_path)
     except FileRejected as exc:
@@ -194,6 +199,10 @@ async def _evaluate(
     allow = list(dict.fromkeys(p.strip() for p in env["ALLOW"].split(",") if p.strip()))
     incumbent = build_profile(component_records, component).incumbent
     contacted = sorted(set(allow) | ({incumbent.provider} if incumbent else set()))
+    judge_model = env.get("JUDGE_MODEL") or None
+    judge_provider = env.get("JUDGE_PROVIDER") or JUDGE_PROVIDER
+    if judge_model and judge_provider not in contacted:
+        contacted = sorted([*contacted, judge_provider])
     try:
         keys = read_keys(contacted, key_env)
     except MissingKeys as exc:
@@ -210,6 +219,9 @@ async def _evaluate(
             allow_list=frozenset(allow),
             cost_cap_usd=float(env["COST_CAP_USD"]) if env.get("COST_CAP_USD") else None,
             replay_speed=float(env.get("SPEED", "1")),
+            judge_model=judge_model,
+            judge_provider=judge_provider,
+            judge_rubric=env.get("JUDGE_RUBRIC") or None,
         )
     except ValueError as exc:
         raise SetupError(f"bad run settings: {exc}") from None
@@ -222,15 +234,21 @@ async def _evaluate(
     beat = asyncio.create_task(heartbeat())
     try:
         async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+            factory = factory_builder(client, keys)
             return await run_evaluation(
                 records,
                 Path(env.get("CATALOG", "catalog/catalog.yaml")),
                 config,
-                factory_builder(client, keys),
+                factory,
                 on_stage=progress.on_stage,
                 should_cancel=should_stop,
                 meter=meter,
                 on_progress=progress.on_progress,
+                judge_complete=factory(judge_provider) if judge_model else None,
+                on_labels=(
+                    (lambda p, m, made: labels.extend(label_rows(p, m, made, judge_model, judge_provider)))
+                    if judge_model and labels is not None else None
+                ),
             )
     finally:
         beat.cancel()
@@ -279,7 +297,12 @@ def run_worker(
             raise SetupError(f"could not read {env['RECORDS_URI']}: {type(exc).__name__}") from None
         print(f"worker: downloaded {env['RECORDS_URI']} ({records_path.stat().st_size} bytes)", flush=True)
 
-        report = asyncio.run(_evaluate(env, records_path, key_env, meter, progress, factory_builder, should_stop))
+        labels: list[dict] = []
+        report = asyncio.run(_evaluate(env, records_path, key_env, meter, progress, factory_builder, should_stop, labels))
+        if env.get("JUDGE_MODEL"):  # before the report: the server reads the labels once the report is there
+            labels_path = work / "correctness.jsonl"
+            write_labels(labels_path, labels)
+            status["correctness_labels"] = outputs.upload("correctness.jsonl", labels_path)
         write_report(report, report_path)
         status["report"] = outputs.upload("report.json", report_path)
         status["has_report"] = True

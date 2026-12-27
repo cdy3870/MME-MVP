@@ -4,6 +4,7 @@
     <data_dir>/uploads/<id>/info.json           an `UploadInfo`
     <data_dir>/runs/<id>/state.json             a `RunStatus`
     <data_dir>/runs/<id>/report.json            the finished `Report`
+    <data_dir>/runs/<id>/correctness.jsonl      the judge's label per output (EVL-9): partner data, like the records
     <data_dir>/gpu/<id>/report.json             a `GpuReport` (GPU-5 to GPU-9)
     <data_dir>/gpu/<id>/info.json               its `GpuReportInfo`
     <data_dir>/gpu/<id>/profile.json            the uploaded `GpuProfile` (for self-hosting plans)
@@ -203,6 +204,17 @@ class Store:
         folder = self._folder(self._runs, run_id)
         try:
             return Report.model_validate_json((folder / "report.json").read_bytes())
+        except OSError:
+            raise NotFound(run_id) from None
+
+    def save_correctness_labels(self, run_id: str, data: bytes) -> None:
+        """The judge's labels as JSON lines (`correctness.label_rows`), owner-only."""
+        _write_private(self._folder(self._runs, run_id) / "correctness.jsonl", data)
+
+    def get_correctness_labels(self, run_id: str) -> bytes:
+        """Raise `NotFound` when the run has none (not judged, or not finished)."""
+        try:
+            return (self._folder(self._runs, run_id) / "correctness.jsonl").read_bytes()
         except OSError:
             raise NotFound(run_id) from None
 

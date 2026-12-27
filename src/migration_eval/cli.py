@@ -65,6 +65,7 @@ from migration_eval.gpu.vllm_metrics import (
     probe,
     settings_from_metrics,
 )
+from migration_eval.correctness import JUDGE_MODEL, JUDGE_PROVIDER, default_judge_model, label_rows, write_labels
 from migration_eval.keys import MissingKeys, read_keys
 from migration_eval.models import CallRecord, Report
 from migration_eval.profile import build_profile, records_for_component
@@ -527,11 +528,27 @@ def run_command(
         1.0, "--speed", help="1 replays at the logged pace, so logs spread over days take days. Higher compresses the gaps; latency is only comparable at 1."
     ),
     yes: bool = typer.Option(False, "--yes", help="Do not ask before sending prompts to providers."),
+    judge: bool = typer.Option(
+        True, "--judge/--no-judge", help=f"Label every output's correctness with Claude ({JUDGE_MODEL}, needs ANTHROPIC_API_KEY)."
+    ),
+    judge_rubric: Path | None = typer.Option(
+        None, "--judge-rubric", exists=True, dir_okay=False, readable=True, help="The component's own rubric for the judge (a text file)."
+    ),
+    judge_provider: str = typer.Option(
+        JUDGE_PROVIDER, "--judge-provider", help="Where the judge runs: anthropic, or openrouter for a judge outside the candidates' family."
+    ),
+    judge_model: str | None = typer.Option(
+        None, "--judge-model", help=f"The judge's model (default {JUDGE_MODEL} on anthropic; required for another provider, e.g. an OpenRouter id)."
+    ),
 ) -> None:
     """Replay a component's logged calls against candidate models and write a report.
 
     This sends the logged prompts to every provider you allow. Nothing is sent until you
     confirm (or pass --yes). Provider API keys are read from the environment.
+
+    With the judge (the default), each prompt and each model's output also go to Anthropic, where
+    Claude labels the output correct, partly correct or wrong. The report gets the counts; the
+    labels and their reasons go to <out>.correctness.jsonl, readable by you only.
     """
     # Steps, in order, each one stopping with exit code 1 and a clear message on failure:
     #   1. check --tier is one of TIERS (raise typer.BadParameter otherwise)
@@ -566,16 +583,33 @@ def run_command(
     incumbent = build_profile(component_records, component).incumbent
     providers = sorted(set(allow) | ({incumbent.provider} if incumbent else set()))
     provider_keys = _read_provider_keys(providers)  # before asking, so nobody approves a run that cannot start
+    rubric = judge_rubric.read_text(encoding="utf-8") if judge_rubric is not None else None
+    chosen_judge = (judge_model or default_judge_model(judge_provider)) if judge else None
+    if judge:
+        if chosen_judge is None:
+            raise typer.BadParameter(f"name the judge's model on {judge_provider} with --judge-model", param_hint="--judge-model")
+        try:
+            provider_keys |= read_keys([judge_provider])
+        except MissingKeys as exc:
+            raise typer.BadParameter(
+                f"the correctness judge needs {', '.join(exc.variables)} in the environment (the value is never printed); "
+                "set it, or pass --no-judge to run without it"
+            ) from None
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--judge-provider") from None
 
     #   4. build a `RunConfig` from the options (`allow_list=frozenset(allow)`)
 
-    config = RunConfig(component=component, tier=tier, spending_cap_usd=cap, allow_list=frozenset(allow), cost_cap_usd=cost_cap, replay_speed=speed)
+    config = RunConfig(
+        component=component, tier=tier, spending_cap_usd=cap, allow_list=frozenset(allow), cost_cap_usd=cost_cap, replay_speed=speed,
+        judge_model=chosen_judge, judge_provider=judge_provider, judge_rubric=rubric,
+    )  # fmt: skip
 
     #   5. ask for confirmation with `_confirm_send` unless --yes; exit when the answer is no
 
     if not yes:
         prompts = min(len(component_records), TIER_SAMPLE_SIZE[config.tier])
-        confirmed = _confirm_send(component, prompts, providers, cap)
+        confirmed = _confirm_send(component, prompts, providers, cap, judge_model=config.judge_model, judge_provider=judge_provider)
 
         if not confirmed:
             typer.echo("Cancelled. Nothing was sent.", err=True)
@@ -583,8 +617,9 @@ def run_command(
 
     #   6. run `_run_async(...)` with `asyncio.run`; catch RunError and print its message
 
+    labels: list[dict] = []
     try:
-        report = asyncio.run(_run_async(loaded, catalog, config, provider_keys))
+        report = asyncio.run(_run_async(loaded, catalog, config, provider_keys, labels))
     except RunError as exc:
         typer.echo(f"Run failed: {exc}", err=True)
         raise typer.Exit(code=1) from None
@@ -596,6 +631,15 @@ def run_command(
     write_report(report, out)
     typer.echo(format_run_summary(report))
     typer.echo(f"Wrote {out}")
+    if config.judge_model:
+        labels_path = labels_path_for(out)
+        write_labels(labels_path, labels)
+        typer.echo(f"Wrote {labels_path} (each output's correctness label and reason)")
+
+
+def labels_path_for(report_path: Path) -> Path:
+    """report.json -> report.correctness.jsonl, beside it."""
+    return report_path.with_name(report_path.stem + ".correctness.jsonl")
 
 
 def _read_provider_keys(allowed: list[str]) -> dict[str, str]:
@@ -611,21 +655,27 @@ def _read_provider_keys(allowed: list[str]) -> dict[str, str]:
         raise typer.BadParameter(str(exc), param_hint="--allow") from None
 
 
-def _confirm_send(component: str, record_count: int, providers: list[str], cap: float) -> bool:
+def _confirm_send(
+    component: str, record_count: int, providers: list[str], cap: float, judge_model: str | None = None, judge_provider: str = JUDGE_PROVIDER
+) -> bool:
     """Tell the user what is about to leave their machine and ask whether to go on, e.g.
     "This will send up to 50 prompts from 'support' to openai, anthropic. Spending is capped at
     $1.00. Continue?". Return their answer; the caller exits when it is no.
     """
     noun = "prompt" if record_count == 1 else "prompts"
+    judged = (
+        f" Each prompt and every model's output will also go to {judge_provider} ({judge_model}) to judge correctness."
+        if judge_model else ""
+    )  # fmt: skip
     return typer.confirm(
         f"This will send up to {record_count} {noun} from {component!r} to {', '.join(providers)}, "
-        f"each one to several models. Spending is capped at ${cap:,.2f}. Continue?",
+        f"each one to several models.{judged} Spending is capped at ${cap:,.2f}. Continue?",
         default=False,
     )
 
 
 async def _run_async(
-    records: list[CallRecord], catalog: Path, config: RunConfig, keys: dict[str, str]
+    records: list[CallRecord], catalog: Path, config: RunConfig, keys: dict[str, str], labels: list[dict] | None = None
 ) -> Report:
     """Open one HTTP client for the whole run and call `run_evaluation` with it:
     `make_complete(client, keys, source)` is the factory it needs. Print each stage as it starts.
@@ -638,11 +688,21 @@ async def _run_async(
             config,
             lambda source: make_complete(client, keys, source),
             on_stage=lambda stage: typer.echo(f"  {stage}"),
+            judge_complete=make_complete(client, keys, config.judge_provider) if config.judge_model else None,
+            on_labels=(
+                (lambda p, m, made: labels.extend(label_rows(p, m, made, config.judge_model or "", config.judge_provider)))
+                if labels is not None else None
+            ),
         )
 
 
 def _percent(value: float | None) -> str:
     return "—" if value is None else f"{value * 100:.1f}%"
+
+
+def _correctness(c) -> str:
+    unjudged = f", {c.unjudged} not judged" if c.unjudged else ""
+    return f"{_percent(c.rate)} of the time ({_percent(c.ci_low)} to {_percent(c.ci_high)}) over {c.n} outputs{unjudged}"
 
 
 def format_run_summary(report: Report) -> str:
@@ -655,6 +715,10 @@ def format_run_summary(report: Report) -> str:
         f"{report.component}: the current model ({report.incumbent.provider}/{report.incumbent.model}) "
         + ("could not be measured against itself." if floor is None else f"agrees with itself {_percent(floor)} of the time (the noise floor).")
     ]
+    if report.incumbent.correctness is not None:
+        lines.append(f"The current model was correct {_correctness(report.incumbent.correctness)}.")
+    if report.judge is not None and report.judge.metered is False:
+        lines.append(f"The judge ({report.judge.provider}/{report.judge.model}) isn't priced in the catalog, so its calls were not counted against the cap.")
 
     if not report.candidates:
         lines.append("No candidates were replayed.")
@@ -665,6 +729,8 @@ def format_run_summary(report: Report) -> str:
             f"{c.provider}/{c.model}: {verdict}. Agreement {_percent(a.rate)} "
             f"({_percent(a.ci_low)} to {_percent(a.ci_high)}) over {a.n} requests."
         )
+        if c.correctness is not None:
+            lines.append(f"    Correct {_correctness(c.correctness)}.")
         lines.append(f"    {c.explanation}")
 
     if report.errors:

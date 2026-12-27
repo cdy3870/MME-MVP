@@ -429,7 +429,27 @@ def build_gemini_generate(model: str, request: ModelRequest, *, exact: bool) -> 
 
 # --- choosing, proving and sending -------------------------------------------------------
 
-_BUILDERS = {"openai": build_openai_chat, "anthropic": build_anthropic_messages, "gemini": build_gemini_generate}
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+# OpenRouter routes each request to one of several hosts. The prompts are partner data, so only
+# hosts that don't store or train on them are allowed; a model no such host serves fails with
+# OpenRouter's own message (often the case for `:free` models).
+OPENROUTER_ROUTING = {"data_collection": "deny"}
+
+
+def build_openrouter_chat(model: str, request: ModelRequest, *, exact: bool) -> BuiltRequest:
+    """OpenRouter takes OpenAI's Chat Completions body, with `model` as an OpenRouter id
+    (`meta-llama/llama-3.3-70b-instruct`, `qwen/qwen3-32b:free`) and its routing preferences."""
+    built = build_openai_chat(model, request, exact=exact)
+    body = {**built.body, "provider": OPENROUTER_ROUTING}
+    return BuiltRequest("openrouter", model, body, converted=built.converted, unconverted=built.unconverted)
+
+
+_BUILDERS = {
+    "openai": build_openai_chat, "anthropic": build_anthropic_messages, "gemini": build_gemini_generate,
+    "openrouter": build_openrouter_chat,
+}  # fmt: skip
+# The wire format each provider's responses come in, for `capture.providers.PROVIDERS`.
+_RESPONSE_FORMAT = {"openrouter": "openai"}
 
 
 def build_request(source_provider: str, provider: str, model: str, request: ModelRequest) -> BuiltRequest:
@@ -441,7 +461,8 @@ def build_request(source_provider: str, provider: str, model: str, request: Mode
     builder = _BUILDERS.get(provider)
     if builder is None:
         raise ValueError(f"no request builder for provider {provider!r}")
-    return builder(model, request, exact=source_provider == provider)
+    same_format = _RESPONSE_FORMAT.get(source_provider, source_provider) == _RESPONSE_FORMAT.get(provider, provider)
+    return builder(model, request, exact=same_format)
 
 
 def round_trips(built: BuiltRequest, original: ModelRequest) -> bool:
@@ -470,6 +491,8 @@ def endpoint(provider: str, model: str) -> str:
         return "https://api.anthropic.com/v1/messages"
     if provider == "gemini":
         return f"{_GEMINI_BASE}/{model}:generateContent"
+    if provider == "openrouter":
+        return OPENROUTER_URL
     raise ValueError(f"no endpoint for provider {provider!r}")
 
 
@@ -477,7 +500,7 @@ def auth_headers(provider: str, api_key: str) -> dict[str, str]:
     """The headers that carry the key for `provider` (`x-api-key` plus a version for
     Anthropic, a bearer token for OpenAI, `x-goog-api-key` for Gemini). Never log these.
     """
-    if provider == "openai":
+    if provider in ("openai", "openrouter"):
         return {"Authorization": f"Bearer {api_key}"}
     if provider == "anthropic":
         return {"x-api-key": api_key, "anthropic-version": ANTHROPIC_VERSION}
@@ -524,7 +547,7 @@ def make_complete(client: httpx.AsyncClient, api_keys: dict[str, str], source_pr
             return ReplayResult(None, None, None, None, latency_ms, f"HTTP {response.status_code}: {response.text[:200]}", **flags)
 
         try:
-            parsed = PROVIDERS[provider].parse_response(response.json())
+            parsed = PROVIDERS[_RESPONSE_FORMAT.get(provider, provider)].parse_response(response.json())
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             return ReplayResult(None, None, None, None, latency_ms, f"unreadable response: {type(exc).__name__}", **flags)
         return ReplayResult(

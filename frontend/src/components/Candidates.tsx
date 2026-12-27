@@ -1,6 +1,7 @@
 import type { Candidate, Report } from "../../../ts/report.v0";
 import { pct } from "../format";
 import { IntervalChart, type IntervalRow } from "./IntervalChart";
+import { CorrectCell } from "./Correctness";
 import { Delta } from "./Summary";
 import { VerdictBadge } from "./VerdictBadge";
 
@@ -17,6 +18,7 @@ function Flags({ c }: { c: Candidate }) {
 
 export function Candidates({ report, selectedKey, onSelect }: { report: Report; selectedKey: string | undefined; onSelect: (key: string) => void }) {
   const { candidates, noise_floor, incumbent } = report;
+  const judged = report.judge != null;
 
   if (candidates.length === 0) {
     return (
@@ -57,6 +59,7 @@ export function Candidates({ report, selectedKey, onSelect }: { report: Report; 
               <th scope="col">Candidate</th>
               <th scope="col">Verdict</th>
               <th scope="col" className="num">Agreement</th>
+              {judged && <th scope="col" className="num">Correct<span className="sub">current {pct(incumbent.correctness?.rate ?? null)}</span></th>}
               <th scope="col" className="num">Median latency</th>
               <th scope="col" className="num">Cost per 1,000</th>
             </tr>
@@ -77,6 +80,11 @@ export function Candidates({ report, selectedKey, onSelect }: { report: Report; 
                     {pct(c.agreement.rate)}
                     <span className="sub">{pct(c.agreement.ci_low)} to {pct(c.agreement.ci_high)}</span>
                   </td>
+                  {judged && (
+                    <td className="num">
+                      <CorrectCell c={c.correctness} />
+                    </td>
+                  )}
                   <td className="num">
                     <Delta value={c.latency.p50_ms} base={incumbent.latency.p50_ms} format={(x) => (x == null ? "—" : x >= 1000 ? `${(x / 1000).toFixed(1)} s` : `${Math.round(x)} ms`)} lowerIsBetter />
                   </td>
